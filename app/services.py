@@ -1,6 +1,7 @@
 """Builds and owns all long-lived components so the web app (and tests) can share them."""
 from __future__ import annotations
 
+import json
 import logging
 from datetime import datetime, time
 from typing import Optional
@@ -9,7 +10,7 @@ from .alarm_runner import AlarmRunner, State
 from .audio import FallbackPlayer, ensure_fallback_wav, ensure_jingle_wav, make_volume, play_once
 from .config import Settings
 from .db import (NIGHT_ENABLED, NIGHT_END, NIGHT_START, SPOTIFY_ENABLED, SPOTIFY_FIELDS, WAKE_UP_MINUTES,
-                 WIND_DOWN_MINUTES,
+                 WEATHER_LOCATION, WIND_DOWN_MINUTES,
                  Database)
 from .display import DisplayLoop, DisplayView, NightSettings, PreviewOutput, ST7789Output
 from .library import Library
@@ -17,13 +18,14 @@ from .now_playing import NowPlaying
 from .playback import LocalPlayer, PlaybackRouter
 from .scheduler import AlarmScheduler
 from .spotify import SpotifyService
+from .weather import Location, WeatherService, geocode
 
 log = logging.getLogger(__name__)
 
 
 class Services:
     def __init__(self, settings: Settings, spotify=None, volume=None, fallback=None, use_hardware: Optional[bool] = None,
-                 local_player=None):
+                 local_player=None, weather_fetcher=None, geocoder=geocode):
         self.settings = settings
         self.db = Database(settings.db_path)
         self._env_spotify = {key: getattr(settings, key) for key in SPOTIFY_FIELDS}  # before UI overrides
@@ -55,6 +57,9 @@ class Services:
         self.use_hardware = settings.use_pi_hardware if use_hardware is None else use_hardware
         output = self._make_output()
         self.display = DisplayLoop(output, self.build_view, self.night_settings)
+        self.geocoder = geocoder
+        self.weather = WeatherService(self.weather_location, on_change=self.display.refresh,
+                                      **({"fetcher": weather_fetcher} if weather_fetcher else {}))
         self.runner.listeners += [self.display.refresh, self.now_playing.poke]
         self.buttons = None
 
@@ -74,6 +79,8 @@ class Services:
             alarms_paused=self.db.alarms_paused,
             track=self.now_playing.track,
             art=self.now_playing.art,
+            weather_location=loc.name if (loc := self.weather_location()) else None,
+            weather=self.weather.current,
         )
 
     @property
@@ -130,6 +137,30 @@ class Services:
             play_once(ensure_jingle_wav(self.settings.jingle_file))
         self.display.refresh()
 
+    def weather_location(self) -> Optional[Location]:
+        raw = self.db.get_setting(WEATHER_LOCATION)
+        if not raw:
+            return None
+        try:
+            d = json.loads(raw)
+            return Location(d["name"], float(d["latitude"]), float(d["longitude"]))
+        except (ValueError, KeyError, TypeError):
+            return None
+
+    def save_weather_location(self, query: str) -> Optional[Location]:
+        """Look up and store the place for the weather screen; blank removes it. Raises WeatherError."""
+        query = query.strip()
+        if not query:
+            self.db.delete_setting(WEATHER_LOCATION)
+            loc = None
+        else:
+            loc = self.geocoder(query)
+            self.db.set_setting(WEATHER_LOCATION, json.dumps(
+                {"name": loc.name, "latitude": loc.latitude, "longitude": loc.longitude}))
+        self.weather.refresh_soon()
+        self.display.refresh()
+        return loc
+
     def toggle_alarms_paused(self) -> None:
         self.db.alarms_paused = not self.db.alarms_paused
         self.display.refresh()
@@ -144,10 +175,11 @@ class Services:
         self.resync()
         self.display.start()
         self.now_playing.start()
+        self.weather.start()
         if self.use_hardware:
             try:
                 from .buttons import Buttons
-                self.buttons = Buttons(self.settings.button_pins, self.runner, self.display.wake,
+                self.buttons = Buttons(self.settings.button_pins, self.runner, self.display.wake, self.display.next_view,
                                        self.toggle_alarms_paused)
             except Exception:
                 log.exception("Button init failed")
@@ -155,6 +187,7 @@ class Services:
     def shutdown(self) -> None:
         self.runner.stop()
         self.now_playing.stop()
+        self.weather.stop()
         self.display.stop()
         if self.buttons:
             self.buttons.close()

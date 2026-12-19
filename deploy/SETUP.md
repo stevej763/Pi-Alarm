@@ -72,7 +72,7 @@ Browse to <http://127.0.0.1:8550/settings>, tick **Use Spotify**, enter the Clie
 
 ## 8. Try it
 Upload some MP3s on the **Music** page (optionally group them into a playlist), create an alarm, press **Test now**: the playlist should start quietly and fade up.
-Buttons: **A** snooze · **B** stop (hold 2 s to pause/resume all alarms) · **X/Y** volume.
+Buttons: **A** snooze (or switch between clock and weather when no alarm is going) · **B** stop (hold 2 s to pause/resume all alarms) · **X/Y** volume.
 
 ## Troubleshooting
 - **"Spotify device 'Radio Alarm' not found"**: check `systemctl status raspotify`, and that `SPOTIFY_DEVICE_NAME` matches `LIBRESPOT_NAME`. Select it once from the Spotify app.

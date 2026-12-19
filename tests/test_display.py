@@ -5,7 +5,7 @@ from pathlib import Path
 from PIL import Image
 
 from app.alarm_runner import State, Status
-from app.display import DAY, NIGHT, WIND_DOWN, DisplayLoop, DisplayView, NightSettings, night_phase, render
+from app.display import CLOCK, WEATHER, DAY, NIGHT, WIND_DOWN, DisplayLoop, DisplayView, NightSettings, night_phase, render
 from app.models import AlarmSpec
 from app.spotify import Track
 
@@ -128,3 +128,72 @@ def test_screen_brightens_before_morning_alarm(tmp_path):
     assert level_at(45) == 54
     paused[0] = True
     assert level_at(45) == 0  # alarms paused: no wake-up
+
+
+def _weather(**kw):
+    from app.weather import Weather
+    base = dict(location="Leeds, GB", temperature=12.6, code=61, is_day=True, high=14.2, low=5.8,
+                rain_chance=70, fetched_at=NOW)
+    base.update(kw)
+    return Weather(**base)
+
+
+def test_render_weather_screens():
+    for name, w in [("weather_rain", _weather()), ("weather_sun", _weather(code=0, rain_chance=0)),
+                    ("weather_partly_night", _weather(code=2, is_day=False)), ("weather_snow", _weather(code=73)),
+                    ("weather_storm", _weather(code=95)), ("weather_fog", _weather(code=45)),
+                    ("weather_stale", _weather(fetched_at=NOW - timedelta(hours=3)))]:
+        save(name, DisplayView(NOW, status(State.IDLE), weather_location="Leeds, GB", weather=w, screen=WEATHER))
+    save("weather_unavailable", DisplayView(NOW, status(State.IDLE), weather_location="Leeds, GB", screen=WEATHER))
+
+
+def test_screens_rotate_and_button_a_skips(tmp_path, monkeypatch):
+    import app.display as display
+    from app.display import PreviewOutput
+    clock = [1000.0]
+    monkeypatch.setattr(display._time, "monotonic", lambda: clock[0])
+    state = [State.IDLE]
+    location = ["Leeds, GB"]
+    loop = DisplayLoop(PreviewOutput(tmp_path / "d.png"),
+                       lambda: DisplayView(NOW, status(state[0]), weather_location=location[0], weather=_weather()),
+                       lambda: NightSettings(enabled=False))
+    seen = []
+    real_render = display.render
+    monkeypatch.setattr(display, "render", lambda view: (seen.append(view.screen), real_render(view))[1])
+
+    def screen_after(seconds):
+        clock[0] += seconds
+        loop.tick()
+        return seen[-1]
+
+    assert screen_after(0) == CLOCK
+    assert screen_after(19) == CLOCK
+    assert screen_after(1) == WEATHER
+    assert screen_after(10) == CLOCK
+    loop.next_view()  # button A
+    assert screen_after(0) == WEATHER
+    state[0] = State.RINGING
+    assert screen_after(0) == CLOCK  # alarms take over (ringing screen), rotation resets
+    state[0] = State.IDLE
+    location[0] = None
+    loop.next_view()
+    assert screen_after(30) == CLOCK  # no location: clock only
+
+
+def test_button_a_first_press_only_lights_a_dark_screen(tmp_path, monkeypatch):
+    import app.display as display
+    from app.display import PreviewOutput
+    clock = [1000.0]
+    monkeypatch.setattr(display._time, "monotonic", lambda: clock[0])
+    out = PreviewOutput(tmp_path / "d.png")
+    night = NightSettings(start=time(0, 0), end=time(23, 59), wind_down_minutes=0)
+    loop = DisplayLoop(out, lambda: DisplayView(datetime(2026, 11, 9, 12, 0), status(State.IDLE),
+                                                weather_location="Leeds, GB", weather=_weather()), lambda: night)
+    loop.tick()
+    assert out.brightness == 0
+    loop.next_view()
+    loop.tick()
+    assert out.brightness == 100 and loop._screen == CLOCK  # lit, but still the clock
+    loop.next_view()
+    loop.tick()
+    assert loop._screen == WEATHER

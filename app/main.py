@@ -13,6 +13,7 @@ from fastapi.templating import Jinja2Templates
 
 from .config import Settings
 from .library import LibraryError, is_local
+from .weather import WeatherError
 from .library import playlist_uri as local_playlist_uri
 from .models import DAY_NAMES, Alarm
 from .services import Services
@@ -356,14 +357,23 @@ def create_app(services: Optional[Services] = None) -> FastAPI:
 
     # --- settings ---------------------------------------------------------------
     @app.get("/settings", response_class=HTMLResponse)
-    def settings_page(request: Request, msg: str = ""):
+    def settings_page(request: Request, msg: str = "", error: str = ""):
         s = svc(request)
         return templates.TemplateResponse(request, "settings.html", {
             "settings": s.settings, "spotify_enabled": s.spotify_enabled,
             "spotify_configured": s.spotify.configured,
             "spotify_authorized": s.spotify_enabled and s.spotify.authorized, "msg": msg,
-            "night": s.night_settings(),
+            "night": s.night_settings(), "weather_location": s.weather_location(),
+            "weather": s.weather.current, "weather_error": s.weather.error, "error": error,
         })
+
+    @app.post("/settings/weather")
+    def save_weather(request: Request, location: str = Form("")):
+        try:
+            loc = svc(request).save_weather_location(location)
+        except WeatherError as e:
+            return _back("/settings", error=str(e))
+        return _back("/settings", msg=f"Weather location set to {loc.name}" if loc else "Weather screen turned off")
 
     @app.post("/settings/night")
     def save_night(

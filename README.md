@@ -7,7 +7,8 @@ MP3s uploaded to the device through the web UI, or optionally Spotify.
 - Web UI to manage alarms (days, playlist, fade time, volumes), test them, snooze/stop, and pause all alarms
 - Music page: upload MP3s and build on-device playlists. Settings page: turn Spotify on/off and connect it
 - 240×240 screen: clock and next alarm, album art and track while ringing, snooze countdown; bedtime wind-down chime and dimming, screen off at night, brightening again before the morning alarm (set on the Settings page)
-- Buttons: A snooze · B stop (hold = pause all alarms) · X/Y volume
+- Weather screen (Open-Meteo, no API key) that takes turns with the clock; set the town on the Settings page
+- Buttons: A snooze (or next screen when no alarm is going) · B stop (hold = pause all alarms) · X/Y volume
 - Falls back to a local chime if Spotify can't be reached, so the alarm always sounds
 
 ## How it works

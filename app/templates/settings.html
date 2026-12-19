@@ -2,6 +2,27 @@
 {% block title %}Settings · Radio Alarm{% endblock %}
 {% block content %}
 {% if msg %}<div class="banner ok">{{ msg }}</div>{% endif %}
+{% if error %}<div class="banner error">{{ error }}</div>{% endif %}
+
+<section>
+  <div class="section-head"><h2>Weather</h2></div>
+  <p class="hint">Adds a weather screen that takes turns with the clock (press A to switch). Weather from
+    <a href="https://open-meteo.com/">Open-Meteo</a>. Add a country if the town name is ambiguous, e.g. "Newport, GB".</p>
+  {% if weather_location %}
+  <div class="panel">
+    {% if weather and weather.location == weather_location.name %}<strong>{{ weather_location.name }}:</strong> {{ weather.temperature | round | int }}° and
+      {{ weather.description | lower }}, updated {{ weather.fetched_at.strftime('%H:%M') }}.
+    {% elif weather_error %}<strong>{{ weather_location.name }}:</strong> couldn't get the weather ({{ weather_error }}).
+    {% else %}<strong>{{ weather_location.name }}:</strong> fetching the weather…{% endif %}
+  </div>
+  {% endif %}
+  <form class="alarm-form" method="post" action="/settings/weather">
+    <label>Town or city (leave blank to turn the weather screen off)
+      <input name="location" value="{{ weather_location.name if weather_location else '' }}" placeholder="e.g. Leeds">
+    </label>
+    <div class="form-actions"><button class="big">Save</button></div>
+  </form>
+</section>
 
 <section>
   <div class="section-head"><h2>Night time</h2></div>

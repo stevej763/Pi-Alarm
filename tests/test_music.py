@@ -286,3 +286,34 @@ def test_night_settings_page_and_wind_down_chime(client, monkeypatch):
     client.post("/settings/night", data={"start": "23:15", "end": "07:00", "wind_down_minutes": "30"})
     assert not client.svc.night_settings().enabled
     assert client.svc.scheduler.scheduler.get_job(WIND_DOWN_JOB) is None
+
+
+def test_weather_settings(tmp_path):
+    from app.weather import Location, WeatherError, parse_forecast
+    from tests.test_weather import FORECAST
+
+    def geocoder(q):
+        if q == "Atlantis":
+            raise WeatherError("Couldn't find a place called 'Atlantis'")
+        return Location("Leeds, GB", 53.8, -1.5)
+
+    settings = Settings(data_dir=tmp_path)
+    svc = Services(settings, spotify=FakeSpotify(), volume=FakeVolume(), fallback=FakeFallback(),
+                   use_hardware=False, local_player=FakeLocal(), geocoder=geocoder,
+                   weather_fetcher=lambda loc: parse_forecast(loc.name, FORECAST, __import__("datetime").datetime.now()))
+    with TestClient(create_app(svc)) as c:
+        r = c.post("/settings/weather", data={"location": "leeds"}, follow_redirects=False)
+        assert "Leeds" in r.headers["location"]
+        assert svc.weather_location() == Location("Leeds, GB", 53.8, -1.5)
+        svc.weather.refresh()
+        page = c.get("/settings").text
+        assert "13° and" in page and "light rain" in page
+        assert svc.build_view().weather_location == "Leeds, GB"
+
+        r = c.post("/settings/weather", data={"location": "Atlantis"}, follow_redirects=False)
+        assert "error=" in r.headers["location"]
+        assert svc.weather_location().name == "Leeds, GB"  # unchanged
+
+        c.post("/settings/weather", data={"location": ""})
+        assert svc.weather_location() is None
+        assert svc.build_view().weather_location is None

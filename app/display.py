@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import logging
+import math
 import threading
 import time as _time
 from dataclasses import dataclass
@@ -14,6 +15,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from .alarm_runner import State, Status
 from .models import Track
+from .weather import Weather
 
 log = logging.getLogger(__name__)
 
@@ -23,6 +25,9 @@ TEXT = (244, 239, 230)
 DIM = (128, 134, 145)
 ACCENT = (255, 179, 71)
 ERROR = (255, 107, 107)
+SKY = (120, 180, 255)
+
+CLOCK, WEATHER = "clock", "weather"
 
 FONT_CANDIDATES = {
     True: [
@@ -60,6 +65,9 @@ class DisplayView:
     track: Optional[Track] = None
     art: Optional[Image.Image] = None
     show_volume: bool = False
+    weather_location: Optional[str] = None  # set when a location is configured: adds the weather screen
+    weather: Optional[Weather] = None
+    screen: str = CLOCK
 
 
 def _fit(draw: ImageDraw.ImageDraw, text: str, fnt, max_width: int) -> str:
@@ -124,6 +132,8 @@ def render(view: DisplayView) -> Image.Image:
         _render_ringing(img, draw, view)
     elif st.state == State.SNOOZED:
         _render_snoozed(draw, view)
+    elif view.screen == WEATHER and not view.show_volume:
+        _render_weather(img, draw, view)
     else:
         _render_idle(draw, view)
 
@@ -146,6 +156,74 @@ def _render_idle(draw: ImageDraw.ImageDraw, view: DisplayView) -> None:
         _center(draw, 188, _format_next(view.now, when), font(20, bold=True), ACCENT)
     else:
         _center(draw, 178, "No alarms set", font(16), DIM)
+
+
+def _render_weather(img: Image.Image, draw: ImageDraw.ImageDraw, view: DisplayView) -> None:
+    w = view.weather
+    _center(draw, 14, (w.location if w else view.weather_location) or "Weather", font(15), DIM)
+    if w is None:
+        _center(draw, 96, "Weather unavailable", font(18, bold=True), DIM)
+        _center(draw, SIZE - 30, f"{view.now:%H:%M}", font(16, bold=True), DIM)
+        return
+    _draw_weather_icon(draw, w.icon, w.is_day, (22, 44, 112, 124))
+    temp = f"{round(w.temperature)}°"
+    tf = font(60, bold=True)
+    tx = 120 + (110 - draw.textlength(temp, font=tf)) / 2
+    draw.text((tx, 46), temp, font=tf, fill=TEXT)
+    _center(draw, 136, w.description, font(19, bold=True), TEXT)
+    _center(draw, 166, f"High {round(w.high)}°   Low {round(w.low)}°", font(16), DIM)
+    if w.rain_chance is not None:
+        _center(draw, 190, f"Chance of rain {w.rain_chance}%", font(15), SKY)
+    age_min = (view.now - w.fetched_at).total_seconds() / 60
+    footer = f"{view.now:%H:%M}" if age_min < 90 else f"{view.now:%H:%M} · updated {w.fetched_at:%H:%M}"
+    _center(draw, SIZE - 24, footer, font(14, bold=True), DIM)
+
+
+def _draw_weather_icon(draw: ImageDraw.ImageDraw, kind: str, is_day: bool, box: Tuple[int, int, int, int]) -> None:
+    """Simple vector weather icons drawn into `box` (x0, y0, x1, y1)."""
+    x0, y0, x1, y1 = box
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    sun, cloud, dark = ACCENT, (205, 210, 220), (130, 136, 150)
+
+    def draw_sun(x, y, r):
+        if is_day:
+            for i in range(8):
+                a = i * math.pi / 4
+                draw.line((x + math.cos(a) * (r + 6), y + math.sin(a) * (r + 6),
+                           x + math.cos(a) * (r + 14), y + math.sin(a) * (r + 14)), fill=sun, width=4)
+            draw.ellipse((x - r, y - r, x + r, y + r), fill=sun)
+        else:  # moon: a disc with a bite taken out
+            draw.ellipse((x - r, y - r, x + r, y + r), fill=(230, 225, 200))
+            draw.ellipse((x - r + 10, y - r - 6, x + r + 10, y + r - 6), fill=BG)
+
+    def draw_cloud(x, y, colour):
+        draw.ellipse((x - 38, y - 6, x - 6, y + 22), fill=colour)
+        draw.ellipse((x - 20, y - 26, x + 18, y + 12), fill=colour)
+        draw.ellipse((x + 4, y - 10, x + 36, y + 22), fill=colour)
+        draw.rectangle((x - 22, y + 4, x + 20, y + 22), fill=colour)
+
+    if kind == "sun":
+        draw_sun(cx, cy, 22)
+    elif kind == "partly":
+        draw_sun(cx + 14, cy - 14, 16)
+        draw_cloud(cx - 4, cy + 10, cloud)
+    elif kind == "cloud":
+        draw_cloud(cx, cy, cloud)
+    elif kind == "fog":
+        for i, dy in enumerate((-18, -4, 10, 24)):
+            inset = 6 if i % 2 else 0
+            draw.line((x0 + 8 + inset, cy + dy, x1 - 8 - inset, cy + dy), fill=cloud, width=6)
+    else:  # rain, snow, storm: a darker cloud with something falling
+        draw_cloud(cx, cy - 10, dark if kind != "snow" else cloud)
+        if kind == "rain":
+            for dx in (-18, 0, 18):
+                draw.line((cx + dx, cy + 20, cx + dx - 6, cy + 36), fill=SKY, width=4)
+        elif kind == "snow":
+            for dx, dy in ((-18, 24), (0, 34), (18, 24)):
+                draw.ellipse((cx + dx - 4, cy + dy - 4, cx + dx + 4, cy + dy + 4), fill=TEXT)
+        else:
+            draw.polygon([(cx + 4, cy + 12), (cx - 10, cy + 30), (cx, cy + 30), (cx - 6, cy + 44),
+                          (cx + 12, cy + 24), (cx + 2, cy + 24)], fill=ACCENT)
 
 
 def _render_ringing(img: Image.Image, draw: ImageDraw.ImageDraw, view: DisplayView) -> None:
@@ -291,6 +369,7 @@ class DisplayLoop:
 
     WAKE_SECONDS = 10
     VOLUME_OVERLAY_SECONDS = 2.5
+    SCREEN_SECONDS = {CLOCK: 20, WEATHER: 10}  # how long each idle screen shows before rotating
 
     def __init__(self, output, build_view: Callable[[], DisplayView], night: Callable[[], NightSettings]):
         self.output = output
@@ -304,6 +383,9 @@ class DisplayLoop:
         self._last_brightness: Optional[int] = None
         self._last_reason: Optional[str] = None
         self._tick_lock = threading.Lock()
+        self._screen = CLOCK
+        self._screen_since = _time.monotonic()
+        self._skip = False
 
     @property
     def last_frame_png(self) -> bytes:
@@ -315,6 +397,27 @@ class DisplayLoop:
 
     def refresh(self) -> None:
         self._kick.set()
+
+    def next_view(self) -> None:
+        """Button A while idle: show the next screen. If the screen was dark, the first press only lights it."""
+        was_dark = self._last_brightness == 0 and _time.monotonic() >= self._wake_until
+        if not was_dark:
+            self._skip = True
+        self.wake()
+
+    @staticmethod
+    def _screens(view: DisplayView) -> list:
+        return [CLOCK] + ([WEATHER] if view.weather_location else [])
+
+    def _choose_screen(self, view: DisplayView) -> str:
+        now = _time.monotonic()
+        screens = self._screens(view)
+        if view.status.state != State.IDLE or self._screen not in screens:
+            self._screen, self._screen_since, self._skip = CLOCK, now, False
+        elif self._skip or now - self._screen_since >= self.SCREEN_SECONDS.get(self._screen, 20):
+            self._screen = screens[(screens.index(self._screen) + 1) % len(screens)]
+            self._screen_since, self._skip = now, False
+        return self._screen
 
     def start(self) -> None:
         self._thread = threading.Thread(target=self._run, name="display", daemon=True)
@@ -333,6 +436,7 @@ class DisplayLoop:
 
     def _tick(self) -> None:
         view = self.build_view()
+        view.screen = self._choose_screen(view)
         view.show_volume = _time.monotonic() - view.status.volume_changed_at < self.VOLUME_OVERLAY_SECONDS
         img = render(view)
         buf = io.BytesIO()
