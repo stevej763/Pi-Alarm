@@ -67,6 +67,20 @@ def test_giphy_search_and_key_required():
         Giphy("", api.get, api.download).search("x")
 
 
+def test_fetch_picks_smallest_rendition_that_fills_the_screen():
+    from app.gifs import _pick_rendition
+
+    def r(name, w, h, size):
+        return {"url": f"https://media.giphy.com/{name}.gif", "width": str(w), "height": str(h), "size": str(size)}
+    images = {"fixed_width": r("fw", 200, 112, 300_000), "fixed_height": r("fh", 356, 200, 500_000),
+              "downsized_medium": r("dm", 480, 270, 4_000_000), "original": r("o", 480, 270, 6_000_000)}
+    assert _pick_rendition(images).endswith("/fw.gif")
+    images["fixed_width"] = r("fw", 100, 56, 50_000)  # too small to fill the screen
+    assert _pick_rendition(images).endswith("/fh.gif")
+    assert _pick_rendition({"original": {"url": "https://media.giphy.com/o.gif"}}).endswith("/o.gif")  # no sizes
+    assert _pick_rendition({}) is None
+
+
 def test_download_only_from_giphy():
     from app.gifs import _download
     with pytest.raises(GifError):
@@ -79,11 +93,12 @@ def client(tmp_path):
     svc = Services(Settings(data_dir=tmp_path), spotify=FakeSpotify(), volume=FakeVolume(), fallback=FakeFallback(),
                    use_hardware=False, giphy=lambda key: Giphy(key, api.get, api.download))
     with TestClient(create_app(svc)) as c:
-        c.svc = svc
+        c.svc, c.api = svc, api
         yield c
 
 
 def test_gifs_page_search_add_play_and_remove(client):
+    api = client.api
     page = client.get("/gifs").text
     assert "developers.giphy.com" in page and "Search GIPHY" not in page  # no key yet
 
@@ -97,6 +112,7 @@ def test_gifs_page_search_add_play_and_remove(client):
     [gif] = client.svc.gifs.all()
     assert client.get(f"/gifs/{gif.id}/image").status_code == 200
     assert "Added</button>" in client.get("/gifs", params={"q": "sunrise"}).text
+    assert sum(path == "search" for path, _ in api.calls) == 1  # reloading after add reuses the search
 
     frames = client.svc.gifs.random_frames()
     assert len(frames) == 3 and frames[0][0].size == (240, 240)

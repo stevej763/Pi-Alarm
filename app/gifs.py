@@ -5,6 +5,7 @@ import io
 import json
 import logging
 import random
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -25,6 +26,8 @@ SCREEN = 240
 MAX_DOWNLOAD_BYTES = 10 * 1024 * 1024
 MAX_FRAMES = 120  # longer GIFs keep every n-th frame (with longer delays) to bound memory on the Pi
 MIN_FRAME_MS = 50  # browsers treat tiny delays as 100 ms; we cap at 20 fps, about what the SPI screen manages
+MIN_SOURCE_SIDE = 200  # a rendition whose longer side is at least this needs at most a slight upscale
+SEARCH_CACHE_SECONDS = 600
 
 Frames = List[Tuple[Image.Image, int]]  # (240x240 RGB frame, duration in ms)
 
@@ -93,12 +96,32 @@ class Giphy:
     def fetch(self, gif_id: str) -> Tuple[str, bytes]:
         """(title, GIF bytes) for a GIPHY id, at a size close to the screen's."""
         item = self._call(urllib.parse.quote(gif_id, safe=""), {}).get("data") or {}
-        images = item.get("images", {})
-        for key in ("downsized_medium", "downsized", "fixed_width", "original"):
-            url = (images.get(key) or {}).get("url")
-            if url:
-                return item.get("title") or "GIF", self._download(url)
-        raise GifError("GIPHY returned no image for that GIF")
+        url = _pick_rendition(item.get("images", {}))
+        if not url:
+            raise GifError("GIPHY returned no image for that GIF")
+        return item.get("title") or "GIF", self._download(url)
+
+
+def _pick_rendition(images: dict) -> Optional[str]:
+    """URL of the smallest file that still fills the screen: GIPHY's larger renditions run to several MB,
+    which are slow to download and decode on a Pi only to be shrunk to 240x240."""
+    keys = ("fixed_width", "fixed_height", "downsized", "downsized_medium", "original")
+    sized = []
+    for key in keys:
+        img = images.get(key) or {}
+        try:
+            w, h, size = int(img["width"]), int(img["height"]), int(img["size"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if img.get("url") and max(w, h) >= MIN_SOURCE_SIDE:
+            sized.append((size, img["url"]))
+    if sized:
+        return min(sized)[1]
+    for key in ("downsized", "downsized_medium", "fixed_width", "original"):  # no sizes given: guess
+        url = (images.get(key) or {}).get("url")
+        if url:
+            return url
+    return None
 
 
 def fit_frames(data: bytes) -> Frames:
@@ -126,7 +149,8 @@ def fit_frames(data: bytes) -> Frames:
 
 
 def save_frames(frames: Frames, path: Path) -> None:
-    first, *rest = [img for img, _ in frames]
+    # Pillow's default palette reduction (median cut) is ~10x slower and was most of the time it took to add a GIF
+    first, *rest = [img.quantize(method=Image.Quantize.FASTOCTREE) for img, _ in frames]
     first.save(path, save_all=True, append_images=rest, duration=[d for _, d in frames], loop=0, disposal=1)
 
 
@@ -142,6 +166,7 @@ class GifLibrary:
         self.dir.mkdir(parents=True, exist_ok=True)
         self.giphy = giphy  # built on demand so a changed API key applies straight away
         self._last_played: Optional[int] = None
+        self._searches: dict = {}  # query -> (time, results); adding a GIF reloads the page and repeats the search
 
     def all(self) -> List[SavedGif]:
         with self.db.session() as s:
@@ -159,7 +184,11 @@ class GifLibrary:
         return self.dir / gif.filename
 
     def search(self, query: str) -> List[GifResult]:
-        return self.giphy().search(query)
+        now = time.monotonic()
+        self._searches = {q: v for q, v in self._searches.items() if now - v[0] < SEARCH_CACHE_SECONDS}
+        if query not in self._searches:
+            self._searches[query] = (now, self.giphy().search(query))
+        return self._searches[query][1]
 
     def add(self, giphy_id: str) -> SavedGif:
         with self.db.session() as s:
