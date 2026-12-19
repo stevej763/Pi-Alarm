@@ -181,10 +181,46 @@ def _render_snoozed(draw: ImageDraw.ImageDraw, view: DisplayView) -> None:
         _center(draw, 176, f"rings again at {until:%H:%M}", font(15), DIM)
 
 
-def is_night(now: time, start: time, end: time) -> bool:
-    if start <= end:
-        return start <= now < end
-    return now >= start or now < end
+@dataclass(frozen=True)
+class NightSettings:
+    """Night-time hours: the screen dims for `wind_down_minutes` before `start`, then is off until `end`."""
+
+    enabled: bool = True
+    start: time = time(22, 0)
+    end: time = time(6, 30)
+    wind_down_minutes: int = 60
+    dim_brightness: int = 8
+
+    def wind_down_start(self) -> Optional[time]:
+        """When the wind-down (and its chime) begins, or None if there isn't one."""
+        if not self.enabled or self.start == self.end or self.wind_down_minutes <= 0:
+            return None
+        minutes = (_minutes(self.start) - self.wind_down_minutes) % 1440
+        return time(minutes // 60, minutes % 60)
+
+
+DAY, WIND_DOWN, NIGHT = "day", "wind_down", "night"
+
+
+def _minutes(t: time) -> int:
+    return t.hour * 60 + t.minute
+
+
+def _within(now: int, start: int, end: int) -> bool:
+    """now in [start, end) on a 24-hour clock that may wrap past midnight."""
+    return (now - start) % 1440 < (end - start) % 1440
+
+
+def night_phase(now: time, cfg: NightSettings) -> str:
+    if not cfg.enabled or cfg.start == cfg.end:
+        return DAY
+    m, start, end = _minutes(now), _minutes(cfg.start), _minutes(cfg.end)
+    if _within(m, start, end):
+        return NIGHT
+    wind_down = min(max(cfg.wind_down_minutes, 0), (start - end) % 1440)  # never overlaps the night
+    if wind_down and _within(m, start - wind_down, start):
+        return WIND_DOWN
+    return DAY
 
 
 # --- outputs -----------------------------------------------------------------
@@ -241,12 +277,10 @@ class DisplayLoop:
     WAKE_SECONDS = 10
     VOLUME_OVERLAY_SECONDS = 2.5
 
-    def __init__(self, output, build_view: Callable[[], DisplayView], night: Tuple[time, time],
-                 night_brightness: int):
+    def __init__(self, output, build_view: Callable[[], DisplayView], night: Callable[[], NightSettings]):
         self.output = output
         self.build_view = build_view
-        self.night_start, self.night_end = night
-        self.night_brightness = night_brightness
+        self.night = night  # read every tick, so Settings changes apply straight away
         self._wake_until = 0.0
         self._kick = threading.Event()
         self._stop = threading.Event()
@@ -295,9 +329,11 @@ class DisplayLoop:
 
     def _apply_brightness(self, view: DisplayView) -> None:
         awake = view.status.state != State.IDLE or _time.monotonic() < self._wake_until
-        dim = is_night(view.now.time(), self.night_start, self.night_end) and not awake
-        level = self.night_brightness if dim else 100
+        cfg = self.night()
+        phase = DAY if awake else night_phase(view.now.time(), cfg)
+        level = {NIGHT: 0, WIND_DOWN: cfg.dim_brightness}.get(phase, 100)
         if level != self._last_brightness:
+            log.info("Screen brightness %d%% (%s)", level, "awake" if awake else phase)
             self.output.set_brightness(level)
             self._last_brightness = level
 

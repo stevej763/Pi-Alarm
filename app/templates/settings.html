@@ -4,6 +4,21 @@
 {% if msg %}<div class="banner ok">{{ msg }}</div>{% endif %}
 
 <section>
+  <div class="section-head"><h2>Night time</h2></div>
+  <p class="hint">The screen turns off during night-time hours. Before that it dims and a soft chime plays, as a
+    reminder to wind down. Alarms and button presses still light it up.</p>
+  <form class="alarm-form" method="post" action="/settings/night">
+    <label class="inline"><input type="checkbox" name="enabled" value="true" {{ "checked" if night.enabled }}> Turn the screen off at night</label>
+    <label>Night starts <input type="time" name="start" value="{{ night.start.strftime('%H:%M') }}" required></label>
+    <label>Night ends <input type="time" name="end" value="{{ night.end.strftime('%H:%M') }}" required></label>
+    <label>Wind-down (minutes before night starts; 0 = no chime or dimming)
+      <input type="number" name="wind_down_minutes" min="0" max="180" value="{{ night.wind_down_minutes }}">
+    </label>
+    <div class="form-actions"><button class="big">Save</button></div>
+  </form>
+</section>
+
+<section>
   <div class="section-head"><h2>Spotify</h2></div>
   <p class="hint">Optional. Alarms can play music uploaded to the device without it. Spotify needs Premium, raspotify
     running on the Pi, and an app from the <a href="https://developer.spotify.com/dashboard">developer dashboard</a>.</p>

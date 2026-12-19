@@ -89,6 +89,39 @@ def ensure_fallback_wav(path: Path) -> Path:
     return path
 
 
+def ensure_jingle_wav(path: Path) -> Path:
+    """Generate the soft three-note bedtime chime (quieter and shorter than the alarm chime)."""
+    if path.exists():
+        return path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rate = 44100
+    frames = bytearray()
+    for freq, seconds in ((783.99, 0.4), (659.25, 0.4), (523.25, 0.8)):  # G5, E5, C5: falling, sleepy
+        n = int(rate * seconds)
+        for i in range(n):
+            attack = min(1.0, i / (rate * 0.02))  # 20 ms fade-in avoids a click
+            envelope = attack * math.exp(-4.0 * i / n)
+            sample = int(6000 * envelope * math.sin(2 * math.pi * freq * i / rate))
+            frames.extend(struct.pack("<hh", sample, sample))
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(2)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(bytes(frames))
+    return path
+
+
+def play_once(path: Path, command: Optional[List[str]] = None) -> None:
+    """Play a sound file once in the background."""
+    try:
+        proc = subprocess.Popen((command or default_player_command()) + [str(path)],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        log.exception("Could not play %s", path)
+        return
+    threading.Thread(target=proc.wait, name="play-once", daemon=True).start()  # reap it when done
+
+
 def default_player_command() -> List[str]:
     if sys.platform == "darwin":
         return ["afplay"]

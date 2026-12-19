@@ -2,14 +2,15 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import datetime, time
 from typing import Optional
 
 from .alarm_runner import AlarmRunner, State
-from .audio import FallbackPlayer, ensure_fallback_wav, make_volume
+from .audio import FallbackPlayer, ensure_fallback_wav, ensure_jingle_wav, make_volume, play_once
 from .config import Settings
-from .db import SPOTIFY_ENABLED, SPOTIFY_FIELDS, Database
-from .display import DisplayLoop, DisplayView, PreviewOutput, ST7789Output
+from .db import (NIGHT_ENABLED, NIGHT_END, NIGHT_START, SPOTIFY_ENABLED, SPOTIFY_FIELDS, WIND_DOWN_MINUTES,
+                 Database)
+from .display import DisplayLoop, DisplayView, NightSettings, PreviewOutput, ST7789Output
 from .library import Library
 from .now_playing import NowPlaying
 from .playback import LocalPlayer, PlaybackRouter
@@ -52,8 +53,7 @@ class Services:
         )
         self.use_hardware = settings.use_pi_hardware if use_hardware is None else use_hardware
         output = self._make_output()
-        self.display = DisplayLoop(output, self.build_view, (settings.night_start, settings.night_end),
-                                   settings.night_brightness)
+        self.display = DisplayLoop(output, self.build_view, self.night_settings)
         self.runner.listeners += [self.display.refresh, self.now_playing.poke]
         self.buttons = None
 
@@ -97,12 +97,42 @@ class Services:
         if self.settings.spotify_client_id != old_client_id:
             self.spotify.disconnect()  # a login for the old app won't work with the new one
 
+    def night_settings(self) -> NightSettings:
+        """Night-time hours from the Settings page, falling back to .env."""
+        get = self.db.get_setting
+        s = self.settings
+        return NightSettings(
+            enabled=get(NIGHT_ENABLED, "1") == "1",
+            start=_parse_time(get(NIGHT_START), s.night_start),
+            end=_parse_time(get(NIGHT_END), s.night_end),
+            wind_down_minutes=_parse_int(get(WIND_DOWN_MINUTES), s.wind_down_minutes),
+            dim_brightness=s.night_brightness,
+        )
+
+    def save_night_settings(self, enabled: bool, start: str, end: str, wind_down_minutes: int) -> None:
+        current = self.night_settings()
+        self.db.set_setting(NIGHT_ENABLED, "1" if enabled else "0")
+        self.db.set_setting(NIGHT_START, _parse_time(start, current.start).strftime("%H:%M"))
+        self.db.set_setting(NIGHT_END, _parse_time(end, current.end).strftime("%H:%M"))
+        self.db.set_setting(WIND_DOWN_MINUTES, str(max(0, min(180, int(wind_down_minutes)))))
+        self.resync()
+
+    def _wind_down(self) -> None:
+        """Start of the bedtime wind-down: the screen dims by itself; play the chime unless an alarm is going."""
+        if self.runner.state != State.IDLE:
+            log.info("Alarm active; skipping the wind-down chime")
+        else:
+            log.info("Wind-down: playing bedtime chime")
+            play_once(ensure_jingle_wav(self.settings.jingle_file))
+        self.display.refresh()
+
     def toggle_alarms_paused(self) -> None:
         self.db.alarms_paused = not self.db.alarms_paused
         self.display.refresh()
 
     def resync(self) -> None:
         self.scheduler.sync_jobs(self.db.alarms())
+        self.scheduler.sync_wind_down(self.night_settings().wind_down_start(), self._wind_down)
         self.display.refresh()
 
     def start(self) -> None:
@@ -125,3 +155,18 @@ class Services:
         if self.buttons:
             self.buttons.close()
         self.scheduler.shutdown()
+
+
+def _parse_time(value: str, default: time) -> time:
+    try:
+        hour, minute = (int(x) for x in value.split(":")[:2])
+        return time(hour, minute)
+    except (ValueError, TypeError):
+        return default
+
+
+def _parse_int(value: str, default: int) -> int:
+    try:
+        return int(value)
+    except (ValueError, TypeError):
+        return default

@@ -36,3 +36,17 @@ def test_paused_alarms_do_not_ring():
     sched = AlarmScheduler(on_alarm=fired.append, is_paused=lambda: True)
     sched._fire(Alarm(id=1).spec())
     assert fired == []
+
+
+def test_wind_down_job_survives_alarm_sync():
+    from datetime import time
+    from app.scheduler import WIND_DOWN_JOB
+    sched = AlarmScheduler(on_alarm=lambda spec: None)
+    sched.sync_wind_down(time(21, 0), lambda: None)
+    job = sched.scheduler.get_job(WIND_DOWN_JOB)
+    nxt = job.trigger.get_next_fire_time(None, datetime(2026, 11, 9, 12, 0, tzinfo=job.trigger.timezone))
+    assert (nxt.hour, nxt.minute) == (21, 0)
+    sched.sync_jobs([])
+    assert sched.scheduler.get_job(WIND_DOWN_JOB) is not None
+    sched.sync_wind_down(None, lambda: None)
+    assert sched.scheduler.get_job(WIND_DOWN_JOB) is None

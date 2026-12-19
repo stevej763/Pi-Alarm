@@ -1,11 +1,11 @@
 """Renders every screen; PNGs land in data/test-screens/ for a visual check."""
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from pathlib import Path
 
 from PIL import Image
 
 from app.alarm_runner import State, Status
-from app.display import DisplayView, is_night, render
+from app.display import DAY, NIGHT, WIND_DOWN, DisplayLoop, DisplayView, NightSettings, night_phase, render
 from app.models import AlarmSpec
 from app.spotify import Track
 
@@ -43,8 +43,60 @@ def test_render_all_screens():
     save("snoozed", DisplayView(NOW, status(State.SNOOZED, snooze_until=NOW + timedelta(minutes=8, seconds=30))))
 
 
-def test_is_night_wraps_midnight():
+def test_night_phase_wraps_midnight():
     from datetime import time
-    assert is_night(time(23, 0), time(22, 0), time(6, 30))
-    assert is_night(time(3, 0), time(22, 0), time(6, 30))
-    assert not is_night(time(12, 0), time(22, 0), time(6, 30))
+    cfg = NightSettings(start=time(22, 0), end=time(6, 30), wind_down_minutes=60)
+    assert night_phase(time(23, 0), cfg) == NIGHT
+    assert night_phase(time(3, 0), cfg) == NIGHT
+    assert night_phase(time(6, 30), cfg) == DAY
+    assert night_phase(time(12, 0), cfg) == DAY
+    assert night_phase(time(20, 59), cfg) == DAY
+    assert night_phase(time(21, 0), cfg) == WIND_DOWN
+    assert night_phase(time(21, 59), cfg) == WIND_DOWN
+    assert cfg.wind_down_start() == time(21, 0)
+
+
+def test_night_phase_wind_down_crosses_midnight():
+    from datetime import time
+    cfg = NightSettings(start=time(0, 30), end=time(7, 0), wind_down_minutes=60)
+    assert cfg.wind_down_start() == time(23, 30)
+    assert night_phase(time(23, 45), cfg) == WIND_DOWN
+    assert night_phase(time(0, 15), cfg) == WIND_DOWN
+    assert night_phase(time(1, 0), cfg) == NIGHT
+    assert night_phase(time(23, 0), cfg) == DAY
+
+
+def test_night_phase_off_cases():
+    from datetime import time
+    no_wind_down = NightSettings(start=time(22, 0), end=time(6, 0), wind_down_minutes=0)
+    assert night_phase(time(21, 30), no_wind_down) == DAY
+    assert night_phase(time(23, 0), no_wind_down) == NIGHT
+    assert no_wind_down.wind_down_start() is None
+    disabled = NightSettings(enabled=False)
+    assert night_phase(time(23, 0), disabled) == DAY and disabled.wind_down_start() is None
+    same = NightSettings(start=time(22, 0), end=time(22, 0))
+    assert night_phase(time(22, 0), same) == DAY and same.wind_down_start() is None
+
+
+def test_display_brightness_by_phase(tmp_path):
+    from app.display import PreviewOutput
+    cfg = NightSettings(start=time(22, 0), end=time(6, 30), wind_down_minutes=60, dim_brightness=8)
+    out = PreviewOutput(tmp_path / "d.png")
+    clock = [datetime(2026, 11, 9, 12, 0)]
+    state = [State.IDLE]
+    loop = DisplayLoop(out, lambda: DisplayView(clock[0], status(state[0])), lambda: cfg)
+
+    def level_at(hour, minute=0):
+        clock[0] = clock[0].replace(hour=hour, minute=minute)
+        loop.tick()
+        return out.brightness
+
+    assert level_at(12) == 100
+    assert level_at(21, 30) == 8
+    assert level_at(23) == 0
+    state[0] = State.RINGING
+    assert level_at(23) == 100
+    state[0] = State.IDLE
+    assert level_at(23) == 0
+    loop.wake()
+    assert level_at(23) == 100  # a button press lights it briefly

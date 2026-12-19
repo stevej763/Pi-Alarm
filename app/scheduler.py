@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import datetime, time
 from typing import Callable, Iterable, Optional, Tuple
 
 from apscheduler.schedulers.background import BackgroundScheduler
@@ -15,6 +15,7 @@ log = logging.getLogger(__name__)
 
 ALARM_PREFIX = "alarm-"
 SNOOZE_JOB = "snooze"
+WIND_DOWN_JOB = "wind-down"
 
 
 def build_trigger(alarm: Alarm, timezone=None) -> Optional[CronTrigger]:
@@ -51,6 +52,16 @@ class AlarmScheduler:
                 self.scheduler.add_job(self._fire, trigger, args=[alarm.spec()],
                                        id=f"{ALARM_PREFIX}{alarm.id}", name=alarm.label)
         log.info("Scheduled %d alarm(s)", len(self.alarm_jobs()))
+
+    def sync_wind_down(self, run_at: Optional[time], callback: Callable[[], None]) -> None:
+        """Run `callback` every day at `run_at` (the start of the bedtime wind-down); None removes it."""
+        if self.scheduler.get_job(WIND_DOWN_JOB):
+            self.scheduler.remove_job(WIND_DOWN_JOB)
+        if run_at is not None:
+            trigger = CronTrigger(hour=run_at.hour, minute=run_at.minute,
+                                  timezone=self.timezone or self.scheduler.timezone)
+            self.scheduler.add_job(callback, trigger, id=WIND_DOWN_JOB, name="Wind-down")
+            log.info("Wind-down chime at %s", run_at.strftime("%H:%M"))
 
     def alarm_jobs(self):
         return [j for j in self.scheduler.get_jobs() if j.id.startswith(ALARM_PREFIX)]

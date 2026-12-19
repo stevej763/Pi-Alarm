@@ -10,6 +10,10 @@ from .models import Alarm, AppSetting
 ALARMS_PAUSED = "alarms_paused"
 SPOTIFY_ENABLED = "spotify_enabled"
 # Spotify settings that can be edited in the web UI; stored under the same names as the Settings fields.
+NIGHT_ENABLED = "night_enabled"
+NIGHT_START = "night_start"
+NIGHT_END = "night_end"
+WIND_DOWN_MINUTES = "wind_down_minutes"
 SPOTIFY_FIELDS = ("spotify_client_id", "spotify_client_secret", "spotify_redirect_uri", "spotify_device_name")
 
 

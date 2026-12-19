@@ -256,3 +256,32 @@ def test_upload_request_cap_rejects_before_parsing(client):
                     follow_redirects=False)
     assert r.status_code == 413
     assert client.svc.library.tracks() == []
+
+
+def test_night_settings_page_and_wind_down_chime(client, monkeypatch):
+    from datetime import time
+    from app import services as services_mod
+    from app.alarm_runner import State
+    from app.scheduler import WIND_DOWN_JOB
+
+    assert "Night time" in client.get("/settings").text
+    client.post("/settings/night", data={"enabled": "true", "start": "23:15", "end": "07:00",
+                                         "wind_down_minutes": "30"})
+    night = client.svc.night_settings()
+    assert (night.start, night.end, night.wind_down_minutes) == (time(23, 15), time(7, 0), 30)
+    job = client.svc.scheduler.scheduler.get_job(WIND_DOWN_JOB)
+    assert str(job.trigger.fields[5]) == "22" and str(job.trigger.fields[6]) == "45"  # hour, minute
+    assert 'value="23:15"' in client.get("/settings").text
+
+    played = []
+    monkeypatch.setattr(services_mod, "play_once", lambda path: played.append(path))
+    client.svc._wind_down()
+    assert played == [client.svc.settings.jingle_file] and played[0].exists()
+    client.svc.runner.state = State.RINGING
+    client.svc._wind_down()
+    assert len(played) == 1  # skipped while an alarm is going
+    client.svc.runner.state = State.IDLE
+
+    client.post("/settings/night", data={"start": "23:15", "end": "07:00", "wind_down_minutes": "30"})
+    assert not client.svc.night_settings().enabled
+    assert client.svc.scheduler.scheduler.get_job(WIND_DOWN_JOB) is None

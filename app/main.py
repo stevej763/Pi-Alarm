@@ -362,7 +362,19 @@ def create_app(services: Optional[Services] = None) -> FastAPI:
             "settings": s.settings, "spotify_enabled": s.spotify_enabled,
             "spotify_configured": s.spotify.configured,
             "spotify_authorized": s.spotify_enabled and s.spotify.authorized, "msg": msg,
+            "night": s.night_settings(),
         })
+
+    @app.post("/settings/night")
+    def save_night(
+        request: Request,
+        enabled: bool = Form(False),
+        start: str = Form(""),
+        end: str = Form(""),
+        wind_down_minutes: int = Form(60),
+    ):
+        svc(request).save_night_settings(enabled, start, end, wind_down_minutes)
+        return _back("/settings", msg="Saved")
 
     @app.post("/settings/spotify")
     def save_spotify(
