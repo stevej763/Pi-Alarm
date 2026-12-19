@@ -78,6 +78,16 @@ class LocalPlaylistEntry(SQLModel, table=True):
     position: int = 0
 
 
+class SavedGif(SQLModel, table=True):
+    """A GIF from GIPHY, stored resized for the screen."""
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    giphy_id: str = Field(index=True, unique=True)
+    title: str = ""
+    filename: str
+    frames: int = 0
+
+
 @dataclass
 class Track:
     """What's playing right now, from Spotify or a local file."""

@@ -9,7 +9,7 @@ import time as _time
 from dataclasses import dataclass
 from datetime import datetime, time
 from pathlib import Path
-from typing import Callable, Optional, Tuple
+from typing import Callable, List, Optional, Tuple
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -27,7 +27,7 @@ ACCENT = (255, 179, 71)
 ERROR = (255, 107, 107)
 SKY = (120, 180, 255)
 
-CLOCK, WEATHER = "clock", "weather"
+CLOCK, WEATHER, GIF = "clock", "weather", "gif"
 
 FONT_CANDIDATES = {
     True: [
@@ -67,6 +67,7 @@ class DisplayView:
     show_volume: bool = False
     weather_location: Optional[str] = None  # set when a location is configured: adds the weather screen
     weather: Optional[Weather] = None
+    gifs_available: bool = False  # adds a random-GIF turn to the rotation (daytime only)
     screen: str = CLOCK
 
 
@@ -369,9 +370,10 @@ class DisplayLoop:
 
     WAKE_SECONDS = 10
     VOLUME_OVERLAY_SECONDS = 2.5
-    SCREEN_SECONDS = {CLOCK: 20, WEATHER: 10}  # how long each idle screen shows before rotating
+    SCREEN_SECONDS = {CLOCK: 20, WEATHER: 10, GIF: 10}  # how long each idle screen shows before rotating
 
-    def __init__(self, output, build_view: Callable[[], DisplayView], night: Callable[[], NightSettings]):
+    def __init__(self, output, build_view: Callable[[], DisplayView], night: Callable[[], NightSettings],
+                 gif_frames: Callable[[], Optional[List[Tuple[Image.Image, int]]]] = lambda: None):
         self.output = output
         self.build_view = build_view
         self.night = night  # read every tick, so Settings changes apply straight away
@@ -386,6 +388,10 @@ class DisplayLoop:
         self._screen = CLOCK
         self._screen_since = _time.monotonic()
         self._skip = False
+        self.gif_frames = gif_frames
+        self._gif: Optional[List[Tuple[Image.Image, int]]] = None  # frames of the GIF on screen
+        self._next_wait: Optional[float] = None  # seconds until the next GIF frame
+        self._preview_at = 0.0
 
     @property
     def last_frame_png(self) -> bytes:
@@ -405,9 +411,11 @@ class DisplayLoop:
             self._skip = True
         self.wake()
 
-    @staticmethod
-    def _screens(view: DisplayView) -> list:
-        return [CLOCK] + ([WEATHER] if view.weather_location else [])
+    def _screens(self, view: DisplayView) -> list:
+        screens = [CLOCK] + ([WEATHER] if view.weather_location else [])
+        if view.gifs_available and night_phase(view.now.time(), self.night()) == DAY:
+            screens.append(GIF)
+        return screens
 
     def _choose_screen(self, view: DisplayView) -> str:
         now = _time.monotonic()
@@ -417,7 +425,23 @@ class DisplayLoop:
         elif self._skip or now - self._screen_since >= self.SCREEN_SECONDS.get(self._screen, 20):
             self._screen = screens[(screens.index(self._screen) + 1) % len(screens)]
             self._screen_since, self._skip = now, False
+            if self._screen == GIF:
+                self._gif = self.gif_frames()
+                if not self._gif:  # couldn't load one: move on
+                    self._screen = screens[(screens.index(GIF) + 1) % len(screens)]
+        if self._screen != GIF:
+            self._gif = None
         return self._screen
+
+    def _gif_frame(self) -> Tuple[Image.Image, float]:
+        """The frame due now, and seconds until the next one."""
+        total = sum(d for _, d in self._gif)
+        t = ((_time.monotonic() - self._screen_since) * 1000) % total
+        for img, duration in self._gif:
+            if t < duration:
+                return img, (duration - t) / 1000
+            t -= duration
+        return self._gif[-1][0], 0.05
 
     def start(self) -> None:
         self._thread = threading.Thread(target=self._run, name="display", daemon=True)
@@ -438,6 +462,17 @@ class DisplayLoop:
         view = self.build_view()
         view.screen = self._choose_screen(view)
         view.show_volume = _time.monotonic() - view.status.volume_changed_at < self.VOLUME_OVERLAY_SECONDS
+        self._next_wait = None
+        if view.screen == GIF and self._gif and not view.show_volume:
+            img, self._next_wait = self._gif_frame()
+            self.output.show(img)
+            if _time.monotonic() >= self._preview_at:  # the web preview only needs about one frame a second
+                buf = io.BytesIO()
+                img.save(buf, format="PNG")
+                self._last_png = buf.getvalue()
+                self._preview_at = _time.monotonic() + 1.0
+            self._apply_brightness(view)
+            return
         img = render(view)
         buf = io.BytesIO()
         img.save(buf, format="PNG")
@@ -469,5 +504,6 @@ class DisplayLoop:
                 self.tick()
             except Exception:
                 log.exception("Display update failed")
-            self._kick.wait(timeout=1.0 - (_time.time() % 1.0) + 0.02)  # tick on the second
+            wait = self._next_wait  # next GIF frame, or else tick on the second
+            self._kick.wait(timeout=max(0.01, wait) if wait is not None else 1.0 - (_time.time() % 1.0) + 0.02)
             self._kick.clear()

@@ -85,3 +85,8 @@ button:disabled { opacity: .35; cursor: default; border-color: transparent; }
 .art { width: 40px; height: 40px; border-radius: 6px; background: var(--line); object-fit: cover; flex: none; }
 .pos { color: var(--dim); min-width: 1.5em; text-align: right; font-variant-numeric: tabular-nums; }
 .pick-list { display: grid; gap: 8px; }
+
+.gif-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 10px; margin: 12px 0; }
+.gif-card { display: flex; flex-direction: column; gap: 6px; }
+.gif-card img { width: 100%; aspect-ratio: 1; object-fit: contain; background: #000; border-radius: var(--radius); }
+.hint.giphy { font-size: 12px; text-align: right; }

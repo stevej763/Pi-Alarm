@@ -13,6 +13,7 @@ from fastapi.templating import Jinja2Templates
 
 from .config import Settings
 from .library import LibraryError, is_local
+from .gifs import GifError
 from .weather import WeatherError
 from .library import playlist_uri as local_playlist_uri
 from .models import DAY_NAMES, Alarm
@@ -354,6 +355,52 @@ def create_app(services: Optional[Services] = None) -> FastAPI:
             raise HTTPException(404)
         svc(request).library.move_entry(entry_id, -1 if direction == "up" else 1)
         return _back(f"/music/playlists/{playlist_id}")
+
+    # --- GIFs -------------------------------------------------------------------
+    @app.get("/gifs", response_class=HTMLResponse)
+    def gifs_page(request: Request, q: str = "", msg: str = "", error: str = ""):
+        s = svc(request)
+        results = []
+        if q.strip() and s.giphy_api_key:
+            try:
+                results = s.gifs.search(q.strip())
+                if not results:
+                    error = error or f"No GIFs found for {q!r}"
+            except GifError as e:
+                error = str(e)
+        saved = s.gifs.all()
+        return templates.TemplateResponse(request, "gifs.html", {
+            "has_key": bool(s.giphy_api_key), "q": q, "results": results, "saved": saved,
+            "saved_ids": {g.giphy_id for g in saved}, "msg": msg, "error": error,
+        })
+
+    @app.post("/gifs/key")
+    def save_giphy_key(request: Request, api_key: str = Form("")):
+        svc(request).save_giphy_api_key(api_key)
+        return _back("/gifs", msg="API key saved" if api_key.strip() else "API key removed")
+
+    @app.post("/gifs/add")
+    def add_gif(request: Request, giphy_id: str = Form(...), q: str = Form("")):
+        s = svc(request)
+        try:
+            gif = s.gifs.add(giphy_id)
+        except GifError as e:
+            return _back("/gifs", q=q, error=str(e))
+        s.display.refresh()
+        return _back("/gifs", q=q, msg=f"Added “{gif.title}”")
+
+    @app.post("/gifs/{gif_id}/delete")
+    def delete_gif(request: Request, gif_id: int):
+        svc(request).gifs.remove(gif_id)
+        return _back("/gifs", msg="GIF removed")
+
+    @app.get("/gifs/{gif_id}/image")
+    def gif_image(request: Request, gif_id: int):
+        s = svc(request)
+        gif = s.gifs.get(gif_id)
+        if not gif or not s.gifs.path(gif).exists():
+            raise HTTPException(404)
+        return FileResponse(s.gifs.path(gif), media_type="image/gif")
 
     # --- settings ---------------------------------------------------------------
     @app.get("/settings", response_class=HTMLResponse)

@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block title %}GIFs · Radio Alarm{% endblock %}
+{% block content %}
+{% if msg %}<div class="banner ok">{{ msg }}</div>{% endif %}
+{% if error %}<div class="banner error">{{ error }}</div>{% endif %}
+
+<section>
+  <div class="section-head"><h2>Find GIFs</h2></div>
+  <p class="hint">Saved GIFs take a turn on the screen after the clock and weather, one at random each time
+    (not during night-time hours). Press A to skip ahead.</p>
+  {% if has_key %}
+  <form class="inline-form" method="get" action="/gifs">
+    <input name="q" value="{{ q }}" placeholder="Search GIPHY, e.g. sunrise" required>
+    <button>Search</button>
+  </form>
+  {% if results %}
+  <div class="gif-grid">
+    {% for r in results %}
+    <form method="post" action="/gifs/add" class="gif-card">
+      <img src="{{ r.preview_url }}" alt="{{ r.title }}" loading="lazy">
+      <input type="hidden" name="giphy_id" value="{{ r.id }}">
+      <input type="hidden" name="q" value="{{ q }}">
+      {% if r.id in saved_ids %}<button disabled>Added</button>{% else %}<button>+ Add</button>{% endif %}
+    </form>
+    {% endfor %}
+  </div>
+  {% endif %}
+  <p class="hint giphy">Powered by GIPHY</p>
+  {% else %}
+  <p class="panel">To search for GIFs, create a free API key at
+    <a href="https://developers.giphy.com/dashboard/">developers.giphy.com</a> (choose “API”, not “SDK”) and paste it below.</p>
+  {% endif %}
+</section>
+
+<section>
+  <div class="section-head"><h2>On the screen</h2></div>
+  {% if saved %}
+  <div class="gif-grid">
+    {% for g in saved %}
+    <form method="post" action="/gifs/{{ g.id }}/delete" class="gif-card">
+      <img src="/gifs/{{ g.id }}/image" alt="{{ g.title }}" loading="lazy">
+      <button class="ghost danger">Remove</button>
+    </form>
+    {% endfor %}
+  </div>
+  {% else %}
+  <p class="empty">No GIFs saved yet.</p>
+  {% endif %}
+</section>
+
+<section>
+  <div class="section-head"><h2>GIPHY API key</h2></div>
+  <form class="alarm-form" method="post" action="/gifs/key">
+    <label>API key (leave blank to remove)
+      <input type="password" name="api_key" autocomplete="off"
+             placeholder="{{ 'Saved (enter a new one to replace it)' if has_key else '' }}">
+    </label>
+    <div class="form-actions"><button>Save key</button></div>
+  </form>
+</section>
+{% endblock %}

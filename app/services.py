@@ -9,10 +9,11 @@ from typing import Optional
 from .alarm_runner import AlarmRunner, State
 from .audio import FallbackPlayer, ensure_fallback_wav, ensure_jingle_wav, make_volume, play_once
 from .config import Settings
-from .db import (NIGHT_ENABLED, NIGHT_END, NIGHT_START, SPOTIFY_ENABLED, SPOTIFY_FIELDS, WAKE_UP_MINUTES,
+from .db import (GIPHY_API_KEY, NIGHT_ENABLED, NIGHT_END, NIGHT_START, SPOTIFY_ENABLED, SPOTIFY_FIELDS, WAKE_UP_MINUTES,
                  WEATHER_LOCATION, WIND_DOWN_MINUTES,
                  Database)
 from .display import DisplayLoop, DisplayView, NightSettings, PreviewOutput, ST7789Output
+from .gifs import Giphy, GifLibrary
 from .library import Library
 from .now_playing import NowPlaying
 from .playback import LocalPlayer, PlaybackRouter
@@ -25,7 +26,7 @@ log = logging.getLogger(__name__)
 
 class Services:
     def __init__(self, settings: Settings, spotify=None, volume=None, fallback=None, use_hardware: Optional[bool] = None,
-                 local_player=None, weather_fetcher=None, geocoder=geocode):
+                 local_player=None, weather_fetcher=None, geocoder=geocode, giphy=None):
         self.settings = settings
         self.db = Database(settings.db_path)
         self._env_spotify = {key: getattr(settings, key) for key in SPOTIFY_FIELDS}  # before UI overrides
@@ -56,7 +57,10 @@ class Services:
         )
         self.use_hardware = settings.use_pi_hardware if use_hardware is None else use_hardware
         output = self._make_output()
-        self.display = DisplayLoop(output, self.build_view, self.night_settings)
+        # `giphy` (tests) replaces the GIPHY client factory, which takes the API key.
+        make_giphy = giphy or (lambda key: Giphy(key))
+        self.gifs = GifLibrary(self.db, settings.data_dir / "gifs", lambda: make_giphy(self.giphy_api_key))
+        self.display = DisplayLoop(output, self.build_view, self.night_settings, self.gifs.random_frames)
         self.geocoder = geocoder
         self.weather = WeatherService(self.weather_location, on_change=self.display.refresh,
                                       **({"fetcher": weather_fetcher} if weather_fetcher else {}))
@@ -81,7 +85,19 @@ class Services:
             art=self.now_playing.art,
             weather_location=loc.name if (loc := self.weather_location()) else None,
             weather=self.weather.current,
+            gifs_available=self.gifs.count() > 0,
         )
+
+    @property
+    def giphy_api_key(self) -> str:
+        return self.db.get_setting(GIPHY_API_KEY)
+
+    def save_giphy_api_key(self, key: str) -> None:
+        key = key.strip()
+        if key:
+            self.db.set_setting(GIPHY_API_KEY, key)
+        else:
+            self.db.delete_setting(GIPHY_API_KEY)
 
     @property
     def spotify_enabled(self) -> bool:
