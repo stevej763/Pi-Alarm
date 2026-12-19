@@ -81,7 +81,7 @@ class Giphy:
             raise GifError(f"Couldn't reach GIPHY: {e}") from e
 
     def search(self, query: str, limit: int = 24) -> List[GifResult]:
-        data = self._call("search", {"q": query, "limit": limit, "rating": "g", "lang": "en"})
+        data = self._call("search", {"q": query, "limit": limit, "lang": "en"})
         results = []
         for item in data.get("data", []):
             images = item.get("images", {})

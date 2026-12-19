@@ -62,7 +62,7 @@ def test_giphy_search_and_key_required():
     api = FakeGiphyApi()
     results = Giphy("key", api.get, api.download).search("sunrise")
     assert [r.id for r in results] == ["abc123"]
-    assert api.calls[0][1]["rating"] == "g" and api.calls[0][1]["api_key"] == "key"
+    assert "rating" not in api.calls[0][1] and api.calls[0][1]["api_key"] == "key"
     with pytest.raises(GifError, match="API key"):
         Giphy("", api.get, api.download).search("x")
 
