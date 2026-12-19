@@ -143,3 +143,15 @@ def test_stop_during_slow_start_pauses_once_music_begins():
     assert runner.state == State.IDLE
     assert pauses and pauses[-1] == 1  # paused again after the music started
     assert vol.value == 60  # the fade didn't start
+
+
+def test_status_remembers_volume_instead_of_reading_hardware_each_time():
+    runner, sp, vol, fb, _ = make()
+    reads = []
+    real_get = vol.get_volume
+    vol.get_volume = lambda: (reads.append(1), real_get())[1]
+    for _ in range(20):
+        runner.status()
+    assert len(reads) == 1
+    runner.ring(SPEC)  # fade_minutes=0: jumps to 70
+    assert runner.status().volume == 70 and len(reads) == 1

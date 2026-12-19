@@ -111,7 +111,7 @@ def fit_frames(data: bytes) -> Frames:
             scale = min(SCREEN / rgba.width, SCREEN / rgba.height)
             size = (max(1, round(rgba.width * scale)), max(1, round(rgba.height * scale)))
             canvas = Image.new("RGB", (SCREEN, SCREEN), (0, 0, 0))
-            fitted = rgba.resize(size, Image.LANCZOS)
+            fitted = rgba.resize(size, Image.BILINEAR)  # GIFs are low-res; cheap is fine
             canvas.paste(fitted, ((SCREEN - size[0]) // 2, (SCREEN - size[1]) // 2), fitted)  # alpha as mask
             duration = int(frame.info.get("duration") or 100)
             frames.append((canvas, duration if duration >= 20 else 100))

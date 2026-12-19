@@ -121,7 +121,8 @@ def test_display_plays_gif_turn_in_daytime_only(tmp_path, monkeypatch):
     shown = []
     out.show = lambda img: shown.append(img.getpixel((120, 120)))
     loop = DisplayLoop(out, lambda: DisplayView(now[0], st, gifs_available=True),
-                       lambda: NightSettings(start=time(22, 0), end=time(6, 0)), lambda: frames)
+                       lambda: NightSettings(start=time(22, 0), end=time(6, 0)), lambda: frames,
+                       background_loading=False)
 
     def after(seconds):
         clock[0] += seconds
@@ -135,3 +136,89 @@ def test_display_plays_gif_turn_in_daytime_only(tmp_path, monkeypatch):
     assert after(10) == CLOCK
     now[0] = datetime(2026, 11, 9, 23, 0)  # night: no GIF turn
     assert after(20) == CLOCK
+
+
+def test_gif_playback_rebuilds_view_about_once_a_second_and_uses_prepared_frames(tmp_path, monkeypatch):
+    import app.display as display
+    from app.alarm_runner import State, Status
+    from app.display import GIF, DisplayLoop, DisplayView, NightSettings
+
+    clock = [1000.0]
+    monkeypatch.setattr(display._time, "monotonic", lambda: clock[0])
+    frames = fit_frames(gif_bytes())
+    builds = []
+
+    def build_view():
+        builds.append(clock[0])
+        return DisplayView(datetime(2026, 11, 9, 12, 0), Status(State.IDLE, None, None, None, False, 50, 0.0),
+                           gifs_available=True)
+
+    class Output:
+        def __init__(self):
+            self.prepared_shown, self.plain_shown, self.brightness = [], [], None
+
+        def prepare(self, img):
+            return bytes(img.getpixel((120, 120)))
+
+        def show_prepared(self, data):
+            self.prepared_shown.append(data)
+
+        def show(self, img):
+            self.plain_shown.append(img)
+
+        def set_brightness(self, pct):
+            self.brightness = pct
+
+    out = Output()
+    loop = DisplayLoop(out, build_view, lambda: NightSettings(enabled=False), lambda: frames,
+                       background_loading=False)
+    loop.tick()
+    clock[0] += 20
+    loop.tick()
+    assert loop._screen == GIF
+    builds.clear()
+    for _ in range(50):  # 50 frames over 2 seconds
+        clock[0] += 0.04
+        loop.tick()
+    assert len(builds) <= 3
+    assert out.prepared_shown[-1] in {bytes(c) for c in ((255, 0, 0), (0, 255, 0), (0, 0, 255))}
+    assert len(out.plain_shown) == 1  # only the clock, before the GIF
+    assert loop.last_frame_png.startswith(b"\x89PNG")  # web preview still works
+    loop.refresh()  # e.g. alarm rang: the view is rebuilt straight away
+    clock[0] += 0.01
+    loop.tick()
+    assert len(builds) <= 4 and builds[-1] == clock[0]
+
+
+def test_st7789_prepare_matches_library_and_falls_back():
+    from app.display import ST7789Output
+
+    class FakeDisp:  # the parts of st7789 1.0.1 we rely on
+        _rotation = 90
+
+        def __init__(self, as_list=False):
+            self.sent, self.as_list = [], as_list
+
+        def image_to_data(self, image, rotation):  # 1.0.1 returns bytes; older versions a list
+            assert rotation == 90
+            return [1, 2] * (240 * 240) if self.as_list else bytes([1, 2]) * (240 * 240)
+
+        def set_window(self):
+            self.sent.append("window")
+
+        def data(self, chunk):
+            assert isinstance(chunk, bytes)
+            self.sent.append(len(chunk))
+
+    out = ST7789Output.__new__(ST7789Output)  # skip the hardware set-up
+    for as_list in (False, True):
+        out.disp, out._prepare_broken = FakeDisp(as_list), False
+        data = out.prepare(Image.new("RGB", (240, 240)))
+        assert data == bytes([1, 2]) * (240 * 240)
+        out.show_prepared(data)
+        assert out.disp.sent[0] == "window" and sum(out.disp.sent[1:]) == len(data)
+
+    class OldDisp:
+        pass
+    out.disp, out._prepare_broken = OldDisp(), False  # a library without these internals
+    assert out.prepare(Image.new("RGB", (240, 240))) is None and out._prepare_broken

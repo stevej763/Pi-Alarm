@@ -25,6 +25,9 @@ class Database:
         path.parent.mkdir(parents=True, exist_ok=True)
         self.engine = create_engine(f"sqlite:///{path}", connect_args={"check_same_thread": False})
         SQLModel.metadata.create_all(self.engine)
+        # Settings are read many times a second (screen, scheduler) but only change through this class,
+        # so keep them in memory. Missing keys are cached as None.
+        self._settings: dict = {}
 
     def session(self) -> Session:
         return Session(self.engine, expire_on_commit=False)
@@ -52,9 +55,12 @@ class Database:
                 s.commit()
 
     def get_setting(self, key: str, default: str = "") -> str:
-        with self.session() as s:
-            row = s.get(AppSetting, key)
-            return row.value if row else default
+        if key not in self._settings:
+            with self.session() as s:
+                row = s.get(AppSetting, key)
+                self._settings[key] = row.value if row else None
+        value = self._settings[key]
+        return default if value is None else value
 
     def set_setting(self, key: str, value: str) -> None:
         with self.session() as s:
@@ -62,6 +68,7 @@ class Database:
             row.value = value
             s.add(row)
             s.commit()
+        self._settings[key] = value
 
     def delete_setting(self, key: str) -> None:
         with self.session() as s:
@@ -69,6 +76,7 @@ class Database:
             if row:
                 s.delete(row)
                 s.commit()
+        self._settings[key] = None
 
     @property
     def alarms_paused(self) -> bool:

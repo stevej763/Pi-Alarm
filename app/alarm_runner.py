@@ -15,6 +15,7 @@ from .models import AlarmSpec
 log = logging.getLogger(__name__)
 
 FADE_INTERVAL = 3.0  # seconds between volume steps
+VOLUME_RECHECK_SECONDS = 10.0  # status() re-reads the hardware volume at most this often
 VOLUME_STEP = 5
 
 
@@ -91,6 +92,8 @@ class AlarmRunner:
         self._fade_cancel = threading.Event()
         self._fade_thread: Optional[threading.Thread] = None
         self._volume_changed_at = 0.0
+        self._volume: Optional[int] = None  # last known volume; reading it runs amixer, which is slow on a Pi
+        self._volume_read_at = 0.0
         self.listeners: List[Callable[[], None]] = []
 
     # --- public actions -------------------------------------------------------
@@ -174,10 +177,12 @@ class AlarmRunner:
 
     def status(self) -> Status:
         with self._lock:
-            try:
-                vol = self.volume.get_volume()
-            except Exception:
-                vol = 0
+            if self._volume is None or time.monotonic() - self._volume_read_at > VOLUME_RECHECK_SECONDS:
+                try:
+                    self._remember_volume(self.volume.get_volume())  # also picks up changes made elsewhere
+                except Exception:
+                    self._volume = self._volume or 0
+            vol = self._volume
             return Status(self.state, self.alarm, self.snooze_until, self.error,
                           self.fallback_active, vol, self._volume_changed_at)
 
@@ -198,9 +203,14 @@ class AlarmRunner:
             # Pause on a background thread: Spotify may be slow and the button should feel instant.
             threading.Thread(target=self.player.pause, name="spotify-pause", daemon=True).start()
 
+    def _remember_volume(self, pct: int) -> None:
+        self._volume = pct
+        self._volume_read_at = time.monotonic()
+
     def _set_volume(self, pct: int) -> None:
         try:
             self.volume.set_volume(pct)
+            self._remember_volume(clamp(pct))
             self._volume_changed_at = time.monotonic()
         except Exception:
             log.exception("Failed to set volume")
@@ -219,6 +229,7 @@ class AlarmRunner:
                     return
                 try:
                     self.volume.set_volume(vol)
+                    self._remember_volume(clamp(vol))
                 except Exception:
                     log.exception("Fade step failed")
 

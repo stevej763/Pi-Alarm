@@ -70,3 +70,19 @@ def test_callback_error_shows_help_page(client):
     r = client.get("/callback?error=server_error")
     assert r.status_code == 400
     assert "server_error" in r.text and "Try again" in r.text
+
+
+def test_settings_are_cached_but_writes_show_up(tmp_path):
+    from app.db import Database
+    db = Database(tmp_path / "db.sqlite")
+    sessions = []
+    real = db.session
+    db.session = lambda: (sessions.append(1), real())[1]
+    assert db.get_setting("x", "default") == "default"
+    assert db.get_setting("x", "default") == "default"
+    assert len(sessions) == 1
+    db.set_setting("x", "1")
+    assert db.get_setting("x") == "1"
+    db.delete_setting("x")
+    assert db.get_setting("x", "gone") == "gone"
+    assert Database(tmp_path / "db.sqlite").get_setting("x", "gone") == "gone"  # really written to disk
