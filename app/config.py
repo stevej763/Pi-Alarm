@@ -51,6 +51,7 @@ class Settings:
     night_end: time = time(6, 30)
     night_brightness: int = 8  # screen level during the wind-down before night (off during the night)
     wind_down_minutes: int = 60
+    wake_up_minutes: int = 30  # screen brightens over this long before the morning alarm
 
     timezone: Optional[str] = None
 
@@ -112,6 +113,7 @@ class Settings:
             s.night_end = _parse_hhmm(env("NIGHT_END"))
         s.night_brightness = int(env("NIGHT_BRIGHTNESS", s.night_brightness))
         s.wind_down_minutes = int(env("WIND_DOWN_MINUTES", s.wind_down_minutes))
+        s.wake_up_minutes = int(env("WAKE_UP_MINUTES", s.wake_up_minutes))
         s.timezone = env("TIMEZONE", s.timezone)
         s.max_track_mb = int(env("MAX_TRACK_MB", s.max_track_mb))
         s.max_upload_mb = int(env("MAX_UPLOAD_MB", s.max_upload_mb))

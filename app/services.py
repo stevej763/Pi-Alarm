@@ -8,7 +8,8 @@ from typing import Optional
 from .alarm_runner import AlarmRunner, State
 from .audio import FallbackPlayer, ensure_fallback_wav, ensure_jingle_wav, make_volume, play_once
 from .config import Settings
-from .db import (NIGHT_ENABLED, NIGHT_END, NIGHT_START, SPOTIFY_ENABLED, SPOTIFY_FIELDS, WIND_DOWN_MINUTES,
+from .db import (NIGHT_ENABLED, NIGHT_END, NIGHT_START, SPOTIFY_ENABLED, SPOTIFY_FIELDS, WAKE_UP_MINUTES,
+                 WIND_DOWN_MINUTES,
                  Database)
 from .display import DisplayLoop, DisplayView, NightSettings, PreviewOutput, ST7789Output
 from .library import Library
@@ -107,14 +108,17 @@ class Services:
             end=_parse_time(get(NIGHT_END), s.night_end),
             wind_down_minutes=_parse_int(get(WIND_DOWN_MINUTES), s.wind_down_minutes),
             dim_brightness=s.night_brightness,
+            wake_up_minutes=_parse_int(get(WAKE_UP_MINUTES), s.wake_up_minutes),
         )
 
-    def save_night_settings(self, enabled: bool, start: str, end: str, wind_down_minutes: int) -> None:
+    def save_night_settings(self, enabled: bool, start: str, end: str, wind_down_minutes: int,
+                            wake_up_minutes: int = 30) -> None:
         current = self.night_settings()
         self.db.set_setting(NIGHT_ENABLED, "1" if enabled else "0")
         self.db.set_setting(NIGHT_START, _parse_time(start, current.start).strftime("%H:%M"))
         self.db.set_setting(NIGHT_END, _parse_time(end, current.end).strftime("%H:%M"))
         self.db.set_setting(WIND_DOWN_MINUTES, str(max(0, min(180, int(wind_down_minutes)))))
+        self.db.set_setting(WAKE_UP_MINUTES, str(max(0, min(180, int(wake_up_minutes)))))
         self.resync()
 
     def _wind_down(self) -> None:

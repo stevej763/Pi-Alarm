@@ -372,8 +372,9 @@ def create_app(services: Optional[Services] = None) -> FastAPI:
         start: str = Form(""),
         end: str = Form(""),
         wind_down_minutes: int = Form(60),
+        wake_up_minutes: int = Form(30),
     ):
-        svc(request).save_night_settings(enabled, start, end, wind_down_minutes)
+        svc(request).save_night_settings(enabled, start, end, wind_down_minutes, wake_up_minutes)
         return _back("/settings", msg="Saved")
 
     @app.post("/settings/spotify")

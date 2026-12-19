@@ -89,20 +89,32 @@ def ensure_fallback_wav(path: Path) -> Path:
     return path
 
 
+# Bedtime lullaby phrase (mi-sol-mi-re-do): (frequency Hz, beats). The last note is held.
+JINGLE_NOTES = [(659.25, 1), (783.99, 1), (659.25, 1), (587.33, 1), (523.25, 3)]  # E5 G5 E5 D5 C5
+JINGLE_BEAT = 0.32  # seconds
+
+
 def ensure_jingle_wav(path: Path) -> Path:
-    """Generate the soft three-note bedtime chime (quieter and shorter than the alarm chime)."""
-    if path.exists():
-        return path
+    """Write the soft five-note bedtime jingle, with a music-box tone and quieter than the alarm chime.
+
+    Always rewritten (it takes a fraction of a second) so a changed tune replaces an older saved file.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     rate = 44100
     frames = bytearray()
-    for freq, seconds in ((783.99, 0.4), (659.25, 0.4), (523.25, 0.8)):  # G5, E5, C5: falling, sleepy
-        n = int(rate * seconds)
+    for freq, beats in JINGLE_NOTES:
+        n = int(rate * JINGLE_BEAT * beats)
+        decay = 3.0 if beats > 1 else 5.0  # the held last note rings out longer
         for i in range(n):
-            attack = min(1.0, i / (rate * 0.02))  # 20 ms fade-in avoids a click
-            envelope = attack * math.exp(-4.0 * i / n)
-            sample = int(6000 * envelope * math.sin(2 * math.pi * freq * i / rate))
+            t = i / rate
+            attack = min(1.0, i / (rate * 0.01))  # 10 ms fade-in avoids a click
+            envelope = attack * math.exp(-decay * i / n)
+            # Fundamental plus a quiet octave and twelfth: a music-box timbre rather than a bare beep.
+            wave_ = (math.sin(2 * math.pi * freq * t) + 0.3 * math.sin(4 * math.pi * freq * t)
+                     + 0.1 * math.sin(6 * math.pi * freq * t))
+            sample = int(4500 * envelope * wave_)
             frames.extend(struct.pack("<hh", sample, sample))
+    frames.extend(b"\x00\x00\x00\x00" * int(rate * 0.3))  # let the last note fade, no cut-off
     with wave.open(str(path), "wb") as w:
         w.setnchannels(2)
         w.setsampwidth(2)

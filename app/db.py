@@ -14,6 +14,7 @@ NIGHT_ENABLED = "night_enabled"
 NIGHT_START = "night_start"
 NIGHT_END = "night_end"
 WIND_DOWN_MINUTES = "wind_down_minutes"
+WAKE_UP_MINUTES = "wake_up_minutes"
 SPOTIFY_FIELDS = ("spotify_client_id", "spotify_client_secret", "spotify_redirect_uri", "spotify_device_name")
 
 

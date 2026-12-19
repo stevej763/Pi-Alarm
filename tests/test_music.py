@@ -266,9 +266,10 @@ def test_night_settings_page_and_wind_down_chime(client, monkeypatch):
 
     assert "Night time" in client.get("/settings").text
     client.post("/settings/night", data={"enabled": "true", "start": "23:15", "end": "07:00",
-                                         "wind_down_minutes": "30"})
+                                         "wind_down_minutes": "30", "wake_up_minutes": "45"})
     night = client.svc.night_settings()
     assert (night.start, night.end, night.wind_down_minutes) == (time(23, 15), time(7, 0), 30)
+    assert night.wake_up_minutes == 45
     job = client.svc.scheduler.scheduler.get_job(WIND_DOWN_JOB)
     assert str(job.trigger.fields[5]) == "22" and str(job.trigger.fields[6]) == "45"  # hour, minute
     assert 'value="23:15"' in client.get("/settings").text

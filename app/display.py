@@ -190,6 +190,7 @@ class NightSettings:
     end: time = time(6, 30)
     wind_down_minutes: int = 60
     dim_brightness: int = 8
+    wake_up_minutes: int = 30  # the screen brightens over this long before the next alarm
 
     def wind_down_start(self) -> Optional[time]:
         """When the wind-down (and its chime) begins, or None if there isn't one."""
@@ -209,6 +210,20 @@ def _minutes(t: time) -> int:
 def _within(now: int, start: int, end: int) -> bool:
     """now in [start, end) on a 24-hour clock that may wrap past midnight."""
     return (now - start) % 1440 < (end - start) % 1440
+
+
+def wake_up_level(now: datetime, next_alarm: Optional[datetime], cfg: NightSettings) -> Optional[int]:
+    """Screen level while brightening up to the next alarm (dim -> 100%), or None outside that window."""
+    if next_alarm is None or cfg.wake_up_minutes <= 0:
+        return None
+    if next_alarm.tzinfo is not None:  # scheduler times are tz-aware; `now` is naive local time
+        next_alarm = next_alarm.astimezone().replace(tzinfo=None)
+    lead = cfg.wake_up_minutes * 60
+    remaining = (next_alarm - now).total_seconds()
+    if not 0 <= remaining <= lead:
+        return None
+    progress = 1 - remaining / lead
+    return round(cfg.dim_brightness + (100 - cfg.dim_brightness) * progress)
 
 
 def night_phase(now: time, cfg: NightSettings) -> str:
@@ -287,6 +302,7 @@ class DisplayLoop:
         self._thread: Optional[threading.Thread] = None
         self._last_png: bytes = b""
         self._last_brightness: Optional[int] = None
+        self._last_reason: Optional[str] = None
         self._tick_lock = threading.Lock()
 
     @property
@@ -330,10 +346,16 @@ class DisplayLoop:
     def _apply_brightness(self, view: DisplayView) -> None:
         awake = view.status.state != State.IDLE or _time.monotonic() < self._wake_until
         cfg = self.night()
-        phase = DAY if awake else night_phase(view.now.time(), cfg)
-        level = {NIGHT: 0, WIND_DOWN: cfg.dim_brightness}.get(phase, 100)
+        reason = "awake" if awake else night_phase(view.now.time(), cfg)
+        level = {NIGHT: 0, WIND_DOWN: cfg.dim_brightness}.get(reason, 100)
+        if level < 100 and not view.alarms_paused and view.next_alarm:
+            ramp = wake_up_level(view.now, view.next_alarm[0], cfg)
+            if ramp is not None and ramp > level:
+                level, reason = ramp, "wake-up"
+        if reason != self._last_reason:  # log phase changes, not every step of the wake-up ramp
+            log.info("Screen brightness %d%% (%s)", level, reason)
+            self._last_reason = reason
         if level != self._last_brightness:
-            log.info("Screen brightness %d%% (%s)", level, "awake" if awake else phase)
             self.output.set_brightness(level)
             self._last_brightness = level
 

@@ -100,3 +100,31 @@ def test_display_brightness_by_phase(tmp_path):
     assert level_at(23) == 0
     loop.wake()
     assert level_at(23) == 100  # a button press lights it briefly
+
+
+def test_screen_brightens_before_morning_alarm(tmp_path):
+    from app.display import PreviewOutput, wake_up_level
+    cfg = NightSettings(start=time(22, 0), end=time(7, 30), dim_brightness=8, wake_up_minutes=30)
+    alarm = datetime(2026, 11, 10, 7, 0)
+    assert wake_up_level(datetime(2026, 11, 10, 6, 29), alarm, cfg) is None
+    assert wake_up_level(datetime(2026, 11, 10, 6, 30), alarm, cfg) == 8
+    assert wake_up_level(datetime(2026, 11, 10, 6, 45), alarm, cfg) == 54
+    assert wake_up_level(datetime(2026, 11, 10, 7, 0), alarm, cfg) == 100
+    assert wake_up_level(datetime(2026, 11, 10, 6, 45), alarm, NightSettings(wake_up_minutes=0)) is None
+
+    out = PreviewOutput(tmp_path / "d.png")
+    clock = [datetime(2026, 11, 10, 6, 0)]
+    paused = [False]
+    loop = DisplayLoop(out, lambda: DisplayView(clock[0], status(State.IDLE), next_alarm=(alarm, "Wake"),
+                                                alarms_paused=paused[0]), lambda: cfg)
+
+    def level_at(minute):
+        clock[0] = clock[0].replace(hour=6, minute=minute)
+        loop.tick()
+        return out.brightness
+
+    assert level_at(0) == 0  # still night
+    assert level_at(30) == 8
+    assert level_at(45) == 54
+    paused[0] = True
+    assert level_at(45) == 0  # alarms paused: no wake-up
