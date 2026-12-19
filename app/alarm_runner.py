@@ -112,6 +112,13 @@ class AlarmRunner:
         # Network calls happen outside the lock so Snooze/Stop stay responsive.
         try:
             self.player.start(alarm.playlist_uri, alarm.shuffle)
+            with self._lock:
+                cancelled = self.state != State.RINGING or self.alarm is not alarm
+            if cancelled:
+                # Stop/Snooze landed while start() was running. Its pause() may have run before the music
+                # actually began, so pause again now that it has.
+                self.player.pause()
+                return
         except Exception as e:
             log.error("Spotify failed, using fallback sound: %s", e)
             with self._lock:

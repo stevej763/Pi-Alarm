@@ -24,12 +24,13 @@ class Services:
                  local_player=None):
         self.settings = settings
         self.db = Database(settings.db_path)
+        self._env_spotify = {key: getattr(settings, key) for key in SPOTIFY_FIELDS}  # before UI overrides
         for key in SPOTIFY_FIELDS:  # values saved from the web UI override .env
             saved = self.db.get_setting(key)
             if saved:
                 setattr(settings, key, saved)
         self.spotify = spotify or SpotifyService(settings)
-        self.library = Library(self.db, settings.music_dir)
+        self.library = Library(self.db, settings.music_dir, settings.max_track_mb * 1024 * 1024)
         self.local_player = local_player or LocalPlayer(self.library, on_change=lambda: self.now_playing.poke())
         self.player = PlaybackRouter(self.local_player, self.spotify, lambda: self.spotify_enabled)
         self.volume = volume or make_volume(settings.audio_backend, settings.alsa_control, settings.alsa_card)
@@ -88,6 +89,10 @@ class Services:
             if value:
                 self.db.set_setting(key, value)
                 setattr(self.settings, key, value)
+            elif key != "spotify_client_secret":  # the secret isn't shown, so blank means "keep it"
+                # The other fields show their current value, so blank means "clear it": fall back to .env.
+                self.db.delete_setting(key)
+                setattr(self.settings, key, self._env_spotify[key])
         self.spotify.reconfigure()
         if self.settings.spotify_client_id != old_client_id:
             self.spotify.disconnect()  # a login for the old app won't work with the new one

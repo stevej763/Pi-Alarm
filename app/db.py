@@ -56,6 +56,13 @@ class Database:
             s.add(row)
             s.commit()
 
+    def delete_setting(self, key: str) -> None:
+        with self.session() as s:
+            row = s.get(AppSetting, key)
+            if row:
+                s.delete(row)
+                s.commit()
+
     @property
     def alarms_paused(self) -> bool:
         return self.get_setting(ALARMS_PAUSED) == "1"

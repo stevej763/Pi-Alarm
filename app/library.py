@@ -12,7 +12,7 @@ from typing import BinaryIO, Dict, Iterable, List, Optional, Tuple
 from sqlmodel import select
 
 from .db import Database
-from .models import LocalPlaylist, LocalPlaylistEntry, LocalTrack
+from .models import Alarm, LocalPlaylist, LocalPlaylistEntry, LocalTrack
 
 log = logging.getLogger(__name__)
 
@@ -30,6 +30,10 @@ def playlist_uri(playlist_id: int) -> str:
 
 class LibraryError(Exception):
     pass
+
+
+MAX_TRACK_BYTES = 100 * 1024 * 1024  # one MP3; a long DJ mix at 320 kbps is ~150 MB/hour, so cap it
+MIN_FREE_BYTES = 256 * 1024 * 1024  # keep this much of the SD card free for the database and logs
 
 
 @dataclass
@@ -68,10 +72,13 @@ def _safe_stem(filename: str) -> str:
 
 
 class Library:
-    def __init__(self, db: Database, music_dir: Path):
+    def __init__(self, db: Database, music_dir: Path, max_track_bytes: int = MAX_TRACK_BYTES,
+                 min_free_bytes: int = MIN_FREE_BYTES):
         self.db = db
-        self.dir = music_dir
-        self.art_dir = music_dir / "art"
+        self.dir = music_dir.resolve()  # absolute, so art paths can become file:// URIs
+        self.art_dir = self.dir / "art"
+        self.max_track_bytes = max_track_bytes
+        self.min_free_bytes = min_free_bytes
         self.art_dir.mkdir(parents=True, exist_ok=True)
 
     # --- tracks ---------------------------------------------------------------
@@ -98,8 +105,11 @@ class Library:
         if not filename.lower().endswith(".mp3"):
             raise LibraryError(f"{filename}: only MP3 files are supported")
         dest = self.dir / f"{_safe_stem(filename)}-{uuid.uuid4().hex[:8]}.mp3"
-        with dest.open("wb") as f:
-            shutil.copyfileobj(src, f, 1024 * 1024)
+        try:
+            self._copy_limited(src, dest)
+        except LibraryError as e:
+            dest.unlink(missing_ok=True)
+            raise LibraryError(f"{filename}: {e}") from None
         try:
             tags = read_tags(dest)
             if tags.duration <= 0:
@@ -119,6 +129,21 @@ class Library:
             s.commit()
             s.refresh(track)
         return track
+
+    def _copy_limited(self, src: BinaryIO, dest: Path) -> None:
+        """Copy an upload, refusing files over the size cap or that would leave the disk nearly full."""
+        written = 0
+        with dest.open("wb") as f:
+            while True:
+                chunk = src.read(1024 * 1024)
+                if not chunk:
+                    break
+                written += len(chunk)
+                if written > self.max_track_bytes:
+                    raise LibraryError(f"larger than the {self.max_track_bytes // (1024 * 1024)} MB limit")
+                if shutil.disk_usage(self.dir).free - len(chunk) < self.min_free_bytes:
+                    raise LibraryError("not enough free space on the device")
+                f.write(chunk)
 
     def delete_track(self, track_id: int) -> None:
         with self.db.session() as s:
@@ -166,6 +191,13 @@ class Library:
             playlist = s.get(LocalPlaylist, playlist_id)
             if playlist:
                 s.delete(playlist)
+            # Unhook alarms so they can't pick up a new playlist that reuses this id. With no playlist they
+            # ring with the fallback sound rather than playing the wrong music.
+            uri = playlist_uri(playlist_id)
+            for alarm in s.exec(select(Alarm).where(Alarm.playlist_uri == uri)):
+                alarm.playlist_uri = ""
+                alarm.playlist_name = f"{playlist.name if playlist else 'Playlist'} (deleted)"
+                s.add(alarm)
             s.commit()
 
     def entries(self, playlist_id: int) -> List[Tuple[LocalPlaylistEntry, LocalTrack]]:

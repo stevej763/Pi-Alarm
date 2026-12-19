@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import List, Optional
+from typing import Callable, List, Optional
 from urllib.parse import urlencode
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
@@ -27,6 +27,58 @@ def _back(path: str = "/", **params: str) -> RedirectResponse:
     return RedirectResponse(f"{path}?{query}" if query else path, status_code=303)
 
 
+class _TooLarge(Exception):
+    pass
+
+
+class UploadLimit:
+    """Rejects oversized music uploads before they are parsed (and spooled to disk) by the form parser."""
+
+    def __init__(self, app, path: str, max_bytes: Callable[[], int]):
+        self.app = app
+        self.path = path
+        self.max_bytes = max_bytes
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["method"] != "POST" or scope["path"] != self.path:
+            return await self.app(scope, receive, send)
+        limit = self.max_bytes()
+        length = dict(scope["headers"]).get(b"content-length")
+        if length is not None and length.isdigit() and int(length) > limit:
+            return await self._reject(send, limit)
+
+        received = 0
+        started = False
+
+        async def limited_receive():
+            nonlocal received
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > limit:  # no or wrong Content-Length (e.g. chunked)
+                    raise _TooLarge()
+            return message
+
+        async def tracking_send(message):
+            nonlocal started
+            started = started or message["type"] == "http.response.start"
+            await send(message)
+
+        try:
+            await self.app(scope, limited_receive, tracking_send)
+        except _TooLarge:
+            if not started:
+                await self._reject(send, limit)
+
+    @staticmethod
+    async def _reject(send, limit: int) -> None:
+        body = f"Upload too large (limit {limit // (1024 * 1024)} MB per upload)".encode()
+        await send({"type": "http.response.start", "status": 413,
+                    "headers": [(b"content-type", b"text/plain; charset=utf-8"),
+                                (b"content-length", str(len(body)).encode())]})
+        await send({"type": "http.response.body", "body": body})
+
+
 def create_app(services: Optional[Services] = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -37,6 +89,8 @@ def create_app(services: Optional[Services] = None) -> FastAPI:
         svc.shutdown()
 
     app = FastAPI(title="Radio Alarm", lifespan=lifespan)
+    app.add_middleware(UploadLimit, path="/music/upload",
+                       max_bytes=lambda: app.state.svc.settings.max_upload_mb * 1024 * 1024)
     app.mount("/static", StaticFiles(directory=str(HERE / "static")), name="static")
 
     def svc(request: Request) -> Services:

@@ -65,6 +65,8 @@ class LocalTrack(SQLModel, table=True):
 
 
 class LocalPlaylist(SQLModel, table=True):
+    __table_args__ = {"sqlite_autoincrement": True}  # never reuse a deleted playlist's id (new databases)
+
     id: Optional[int] = Field(default=None, primary_key=True)
     name: str = "New playlist"
 

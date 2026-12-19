@@ -1,5 +1,6 @@
 import io
 import time
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -189,8 +190,69 @@ def test_settings_toggle_spotify(client):
     page = client.get("/alarms/new").text
     assert "Spotify" not in page.split("<select")[1].split("</select>")[0]
 
-    client.post("/settings/spotify", data={"enabled": "true"})
+    client.post("/settings/spotify", data={"enabled": "true", "client_id": "abc"})
     assert client.svc.spotify_enabled
-    assert client.svc.settings.spotify_client_id == "abc"  # blank fields keep saved values
+    assert client.svc.settings.spotify_client_id == "abc"
     client.svc.spotify.authorized = True
     assert "Morning Mix" in client.get("/alarms/new").text
+
+
+def test_settings_blank_clears_back_to_env_but_keeps_secret(tmp_path):
+    settings = Settings(data_dir=tmp_path, spotify_client_id="from-env", spotify_device_name="Env Speaker")
+    svc = Services(settings, spotify=FakeSpotify(), volume=FakeVolume(), fallback=FakeFallback(),
+                   use_hardware=False, local_player=FakeLocal())
+    svc.save_spotify_settings(True, spotify_client_id="wrong", spotify_client_secret="s3cret",
+                              spotify_device_name="Bedroom")
+    svc.save_spotify_settings(True, spotify_client_id="", spotify_client_secret="", spotify_device_name="")
+    assert settings.spotify_client_id == "from-env"
+    assert settings.spotify_device_name == "Env Speaker"
+    assert settings.spotify_client_secret == "s3cret"  # blank secret means keep
+    assert svc.db.get_setting("spotify_client_id") == ""
+
+    # A restart no longer applies the cleared values.
+    fresh = Settings(data_dir=tmp_path, spotify_client_id="from-env")
+    Services(fresh, spotify=FakeSpotify(), volume=FakeVolume(), fallback=FakeFallback(),
+             use_hardware=False, local_player=FakeLocal())
+    assert fresh.spotify_client_id == "from-env"
+
+
+def test_deleting_playlist_unhooks_alarms(client):
+    lib, db = client.svc.library, client.svc.db
+    gentle = lib.create_playlist("Gentle")
+    from app.models import Alarm
+    alarm = db.save_alarm(Alarm(label="Wake", playlist_uri=playlist_uri(gentle.id), playlist_name="Gentle"))
+    client.post(f"/music/playlists/{gentle.id}/delete")
+    alarm = db.get_alarm(alarm.id)
+    assert alarm.playlist_uri == "" and alarm.playlist_name == "Gentle (deleted)"
+    metal = lib.create_playlist("Death Metal")
+    assert metal.id != gentle.id  # ids aren't reused on new databases either
+
+
+def test_art_uri_with_relative_music_dir(tmp_path, monkeypatch):
+    from app.db import Database
+    monkeypatch.chdir(tmp_path)
+    lib = Library(Database(tmp_path / "db.sqlite"), Path("data") / "music")
+    track = lib.add("a.mp3", io.BytesIO(mp3_bytes("A", art=b"\x89PNG fake")))
+    player = LocalPlayer(lib, command=["true"])
+    player._current = track
+    assert player.current_track().art_url.startswith("file:///")
+
+
+def test_upload_size_and_free_space_limits(tmp_path, monkeypatch):
+    from app.db import Database
+    lib = Library(Database(tmp_path / "db.sqlite"), tmp_path / "music", max_track_bytes=len(mp3_bytes()) - 1)
+    with pytest.raises(LibraryError, match="limit"):
+        lib.add("big.mp3", io.BytesIO(mp3_bytes()))
+    lib.max_track_bytes = 10 ** 9
+    lib.min_free_bytes = 10 ** 18  # more than any disk has free
+    with pytest.raises(LibraryError, match="free space"):
+        lib.add("a.mp3", io.BytesIO(mp3_bytes()))
+    assert list(lib.dir.glob("*.mp3")) == []
+
+
+def test_upload_request_cap_rejects_before_parsing(client):
+    client.svc.settings.max_upload_mb = 0
+    r = client.post("/music/upload", files=[("files", ("one.mp3", mp3_bytes("One"), "audio/mpeg"))],
+                    follow_redirects=False)
+    assert r.status_code == 413
+    assert client.svc.library.tracks() == []

@@ -53,6 +53,9 @@ class Settings:
 
     timezone: Optional[str] = None
 
+    max_track_mb: int = 100  # per uploaded MP3
+    max_upload_mb: int = 500  # per upload request (all files together)
+
     @property
     def db_path(self) -> Path:
         return self.data_dir / "radio_alarm.db"
@@ -104,4 +107,6 @@ class Settings:
             s.night_end = _parse_hhmm(env("NIGHT_END"))
         s.night_brightness = int(env("NIGHT_BRIGHTNESS", s.night_brightness))
         s.timezone = env("TIMEZONE", s.timezone)
+        s.max_track_mb = int(env("MAX_TRACK_MB", s.max_track_mb))
+        s.max_upload_mb = int(env("MAX_UPLOAD_MB", s.max_upload_mb))
         return s

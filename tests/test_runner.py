@@ -116,3 +116,30 @@ def test_volume_nudge_cancels_fade_and_clamps():
     assert runner.volume_up() == 100
     vol.value = 3
     assert runner.volume_down() == 0
+
+
+def test_stop_during_slow_start_pauses_once_music_begins():
+    """A Stop whose pause() lands before start() has begun the music must still silence it."""
+    import threading
+    runner, sp, vol, fb, _ = make()
+    entered, release = threading.Event(), threading.Event()
+    real_start = sp.start
+    pauses = []
+
+    def slow_start(uri, shuffle=True):
+        entered.set()
+        release.wait(2)
+        real_start(uri, shuffle)
+
+    sp.start = slow_start
+    sp.pause = lambda: pauses.append(len(sp.started))  # records whether music had started yet
+    t = threading.Thread(target=runner.ring, args=(SPEC,))
+    t.start()
+    assert entered.wait(2)
+    runner.stop()
+    time.sleep(0.05)  # let stop()'s background pause run while start() is still going
+    release.set()
+    t.join(2)
+    assert runner.state == State.IDLE
+    assert pauses and pauses[-1] == 1  # paused again after the music started
+    assert vol.value == 60  # the fade didn't start
